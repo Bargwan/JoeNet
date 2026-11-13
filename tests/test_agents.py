@@ -17,7 +17,7 @@ from cards import Card, Rank, Suit
 from config import JoeConfig
 from game_context import GameContext
 from player_view import PlayerView
-from tests.test_utils import ctx_with_hand
+from tests.test_utils import ctx_with_hand, put_run, put_set
 
 
 class TestBaselineAgents(unittest.TestCase):
@@ -279,18 +279,14 @@ class TestHeuristicTablePlay(unittest.TestCase):
     """HeuristicAgent places Key Cards on runs when it can, otherwise on sets."""
 
     def setUp(self):
-        from game_context import TableRun
         self.ctx = GameContext(num_players=4)
         self.player = self.ctx.players[0]
         self.player.hand_list.clear()
         self.player.private_hand.fill(0)
         self.player.is_down = True
         # A set of 7s and the run ♠3-4-5-6 on the table.
-        for suit in (Suit.HEARTS, Suit.CLUBS, Suit.DIAMONDS):
-            self.ctx.table_sets[suit, Rank.SEVEN] = 1
-        self.ctx.runs_on_table.append(TableRun(Suit.SPADES, Rank.THREE, Rank.SIX))
-        for rank in range(Rank.THREE, Rank.SEVEN):
-            self.ctx.table_runs[Suit.SPADES, rank] = 1
+        put_set(self.ctx, Rank.SEVEN, (Suit.HEARTS, Suit.CLUBS, Suit.DIAMONDS))
+        put_run(self.ctx, Suit.SPADES, Rank.THREE, Rank.SIX)
 
     def choose(self):
         legal = self.ctx.legal_actions(0, 'table_play_phase')

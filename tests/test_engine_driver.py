@@ -8,6 +8,7 @@ from cards import Card, Rank, Suit
 from engine import JoeEngine as SlowEngine
 from fast_engine import JoeEngine as FastEngine
 from game_context import GameContext
+from tests.test_utils import check_meld_records
 
 ENGINES = [pytest.param(FastEngine, id="fast_engine"), pytest.param(SlowEngine, id="engine")]
 
@@ -106,6 +107,7 @@ def play_simply(engine_cls, seed):
         else:
             action = rng.choice(legal)
         engine.apply(action)
+        check_meld_records(ctx)
     return ctx, engine
 
 

@@ -1,6 +1,38 @@
 import numpy as np
 
-from game_context import GameContext
+from cards import Card
+from game_context import GameContext, TableRun, TableSet
+from tensors import add_card
+
+
+def _new_card(ctx, suit, rank):
+    """A card object for a table built in a test (second copy if the first is already used)."""
+    used = {c.id for m in ctx.sets_on_table + ctx.runs_on_table for c in m.cards}
+    first = Card(suit, rank, 0)
+    return first if first.id not in used else Card(suit, rank, 1)
+
+
+def put_set(ctx, rank, suits, owner=None):
+    """Lays a set of `rank` on the table, one card per entry in `suits`."""
+    cards = [_new_card(ctx, suit, rank) for suit in suits]
+    for card in cards:
+        add_card(ctx.table_sets, card.suit, card.rank)
+    ctx.sets_on_table.append(TableSet(rank, cards, owner))
+
+
+def add_to_set(ctx, rank, suit):
+    """Adds one card to the first set of `rank` on the table."""
+    card = _new_card(ctx, suit, rank)
+    next(s for s in ctx.sets_on_table if s.rank == rank).cards.append(card)
+    add_card(ctx.table_sets, card.suit, card.rank)
+
+
+def put_run(ctx, suit, low, high, owner=None):
+    """Lays a run of `suit` on the table from position `low` to `high` (0 and 13 are Aces)."""
+    cards = [_new_card(ctx, suit, pos % 13) for pos in range(low, high + 1)]
+    for card in cards:
+        add_card(ctx.table_runs, card.suit, card.rank)
+    ctx.runs_on_table.append(TableRun(suit, low, high, cards, owner))
 
 
 def ctx_with_hand(cards, round_idx=0, discard_top=None, num_players=4):
@@ -62,3 +94,18 @@ def verify_mass_integrity(test_case, ctx, expected_total=None):
         )
 
     return total_cards
+
+def check_meld_records(ctx):
+    """The meld records on the table hold exactly the cards the table counts say."""
+    import numpy as np
+    for records, counts in ((ctx.sets_on_table, ctx.table_sets),
+                            (ctx.runs_on_table, ctx.table_runs)):
+        from_records = np.zeros((4, 14), dtype=np.int64)
+        for meld in records:
+            for card in meld.cards:
+                add_card(from_records, card.suit, card.rank)
+        assert (from_records[:, :13] == counts[:, :13]).all(), "meld records out of step"
+    for run in ctx.runs_on_table:
+        positions = [run.low + i for i in range(len(run.cards))]
+        assert positions[-1] == run.high, "run cards don't span its ends"
+        assert [int(c.rank) for c in run.cards] == [p % 13 for p in positions]

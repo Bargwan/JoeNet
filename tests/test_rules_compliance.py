@@ -19,11 +19,18 @@ from actions import CallMayI, Destination, Discard, GoDown, Pass, PickStock, Pla
 from cards import Card, Rank, Suit
 from engine import JoeEngine as SlowEngine
 from fast_engine import JoeEngine as FastEngine
-from game_context import GameContext, TableRun
+from game_context import GameContext
 from melds import find_all_melds
 from player_view import PlayerView
 from tensors import add_card
-from tests.test_utils import ctx_with_hand, verify_mass_integrity
+from tests.test_utils import (
+    add_to_set,
+    check_meld_records,
+    ctx_with_hand,
+    put_run,
+    put_set,
+    verify_mass_integrity,
+)
 
 ENGINES = [pytest.param(FastEngine, id="fast_engine"), pytest.param(SlowEngine, id="engine")]
 
@@ -234,6 +241,38 @@ def test_placing_at_an_illegal_destination_is_refused():
     ctx = table_with_spade_run_3_to_6()
     with pytest.raises(ValueError):
         place(ctx, Card(S, Rank.SEVEN), Destination.RUN_LOW_END)
+
+
+# ---------------------------------------------------------------------------
+# Meld records: each meld on the table keeps its cards and who laid it
+# ---------------------------------------------------------------------------
+
+def test_going_down_records_each_meld_with_its_cards_and_owner():
+    ctx = table_with(run(S, *ranks(3, 6)) + FILLER_SET_OF_9S, round_idx=1)
+    [spade_run] = ctx.runs_on_table
+    [nines] = ctx.sets_on_table
+    assert (spade_run.suit, spade_run.low, spade_run.high, spade_run.owner) == (S, 2, 5, 0)
+    assert [str(c) for c in spade_run.cards] == ['3♠', '4♠', '5♠', '6♠']
+    assert (nines.rank, nines.owner, len(nines.cards)) == (Rank.NINE, 0, 3)
+    check_meld_records(ctx)
+
+
+def test_placed_cards_join_the_right_end_or_set():
+    ctx = table_with_gap_between_runs()  # ♠2-5 and ♠7-10
+    place(ctx, Card(S, Rank.SIX), Destination.RUN_LOW_END)   # onto ♠7-10
+    place(ctx, Card(S, Rank.ACE), Destination.RUN_LOW_END)   # onto ♠2-5
+    low_run, high_run = ctx.runs_on_table
+    assert [str(c) for c in low_run.cards] == ['A♠', '2♠', '3♠', '4♠', '5♠']
+    assert [str(c) for c in high_run.cards] == ['6♠', '7♠', '8♠', '9♠', 'T♠']
+    check_meld_records(ctx)
+
+
+def test_a_card_placed_on_a_set_joins_that_set():
+    ctx = table_with_7s_and_spade_run_3_to_6()
+    place(ctx, Card(S, Rank.SEVEN), Destination.ON_SET)
+    [sevens] = ctx.sets_on_table
+    assert len(sevens.cards) == 4
+    check_meld_records(ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -551,13 +590,9 @@ def nearly_closed_table(num_players=4):
         p.hand_list.clear()
         p.private_hand.fill(0)
         p.is_down = True
-    for suit in (S, H, C, D):
-        ctx.table_sets[suit, Rank.TWO] = 2
-        ctx.table_sets[suit, Rank.SEVEN] = 2
-    ctx.table_sets[C, Rank.SEVEN] = 1
-    ctx.runs_on_table.append(TableRun(H, Rank.THREE, Rank.SIX))
-    for rank in ranks(3, 6):
-        ctx.table_runs[H, rank] = 1
+    put_set(ctx, Rank.TWO, (S, S, H, H, C, C, D, D))
+    put_set(ctx, Rank.SEVEN, (S, S, H, H, C, D, D))
+    put_run(ctx, H, Rank.THREE, Rank.SIX)
     return ctx
 
 
@@ -569,7 +604,7 @@ def test_table_with_a_placeable_card_left_is_not_closed():
 
 def test_runs_blocked_by_full_sets_close_the_table():
     ctx = nearly_closed_table()
-    ctx.table_sets[C, Rank.SEVEN] = 2
+    add_to_set(ctx, Rank.SEVEN, C)
     assert ctx.table_is_closed()
     assert ctx.is_stalemate()
 
@@ -578,22 +613,20 @@ def test_runs_ending_in_aces_are_closed():
     ctx = GameContext(num_players=3)
     for p in ctx.players:
         p.is_down = True
-    ctx.runs_on_table.append(TableRun(S, 0, 13))  # ♠A-2-...-K-A
-    for rank in range(14):
-        ctx.table_runs[S, rank] = 1
+    put_run(ctx, S, 0, 13)  # ♠A-2-...-K-A
     assert ctx.is_stalemate()
 
 
 def test_no_stalemate_while_a_player_is_not_down():
     ctx = nearly_closed_table()
-    ctx.table_sets[C, Rank.SEVEN] = 2
+    add_to_set(ctx, Rank.SEVEN, C)
     ctx.players[2].is_down = False
     assert not ctx.is_stalemate()
 
 
 def test_going_out_is_never_a_stalemate_even_if_it_closes_the_table():
     ctx = nearly_closed_table()
-    ctx.table_sets[C, Rank.SEVEN] = 2
+    add_to_set(ctx, Rank.SEVEN, C)
     ctx.players[1].receive_cards([Card(S, K)])  # player 0 has no cards: they went out
     ctx.calculate_scores()
     assert ctx.last_round_result == 'out'
@@ -612,8 +645,8 @@ def rig_nearly_closed_table_turn(ctx):
 def test_stalemate_ends_the_round_at_once_with_no_scores(engine_cls):
     ctx, engine = start_first_turn(engine_cls)
     closed = nearly_closed_table()
-    ctx.table_sets, ctx.table_runs, ctx.runs_on_table = (
-        closed.table_sets, closed.table_runs, closed.runs_on_table)
+    ctx.table_sets, ctx.table_runs = closed.table_sets, closed.table_runs
+    ctx.sets_on_table, ctx.runs_on_table = closed.sets_on_table, closed.runs_on_table
     for p in ctx.players:
         p.hand_list.clear()
         p.private_hand.fill(0)

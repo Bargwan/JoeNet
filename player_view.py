@@ -9,7 +9,7 @@ of the game in which the hidden cards have been reshuffled.
 import random
 from dataclasses import dataclass
 
-from game_context import GameContext, TableRun
+from game_context import GameContext, TableRun, TableSet
 
 
 @dataclass(frozen=True)
@@ -100,9 +100,15 @@ class PlayerView:
         return self._ctx.top_discard_available
 
     @property
+    def sets_on_table(self):
+        """Copies of the sets on the table (rank, cards, who laid them)."""
+        return tuple(TableSet(s.rank, list(s.cards), s.owner) for s in self._ctx.sets_on_table)
+
+    @property
     def runs_on_table(self):
-        """Copies of the runs on the table."""
-        return tuple(TableRun(r.suit, r.low, r.high) for r in self._ctx.runs_on_table)
+        """Copies of the runs on the table (suit, ends, cards, who laid them)."""
+        return tuple(TableRun(r.suit, r.low, r.high, list(r.cards), r.owner)
+                     for r in self._ctx.runs_on_table)
 
     # --- Rules queries ---
 

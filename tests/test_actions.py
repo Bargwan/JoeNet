@@ -15,7 +15,7 @@ from actions import (
 )
 from cards import Card, Rank, Suit
 from game_context import GameContext
-from tests.test_utils import ctx_with_hand
+from tests.test_utils import ctx_with_hand, put_run, put_set
 
 S, H, C, D = Suit.SPADES, Suit.HEARTS, Suit.CLUBS, Suit.DIAMONDS
 
@@ -61,12 +61,10 @@ def test_go_down_offers_only_wait_without_the_objective():
 
 
 def test_table_play_lists_every_destination_for_each_key_card():
-    from game_context import TableRun
     ctx = ctx_with_hand([Card(S, Rank.SEVEN), Card(H, Rank.KING)])
     ctx.players[0].is_down = True
-    for suit in (H, C, D):
-        ctx.table_sets[suit, Rank.SEVEN] = 1
-    ctx.runs_on_table.append(TableRun(S, Rank.THREE, Rank.SIX))
+    put_set(ctx, Rank.SEVEN, (H, C, D))
+    put_run(ctx, S, Rank.THREE, Rank.SIX)
     assert ctx.legal_actions(0, 'table_play_phase') == [
         Place(S, Rank.SEVEN, Destination.ON_SET),
         Place(S, Rank.SEVEN, Destination.RUN_HIGH_END),

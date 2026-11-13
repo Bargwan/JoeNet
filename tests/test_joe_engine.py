@@ -4,7 +4,7 @@ from actions import CallMayI, Destination, GoDown, Pass, PickDiscard, PickStock,
 from fast_engine import JoeEngine
 from game_context import GameContext
 from melds import find_melds
-from tests.test_utils import verify_mass_integrity
+from tests.test_utils import put_set, verify_mass_integrity
 
 
 class TestJoeEngine(unittest.TestCase):
@@ -882,7 +882,7 @@ class TestJoeEngine(unittest.TestCase):
         target_card = Card(Suit.HEARTS, Rank.SEVEN, deck_index=0)
         player.receive_cards([target_card])
 
-        self.ctx.table_sets[Suit.SPADES, Rank.SEVEN] = 1
+        put_set(self.ctx, Rank.SEVEN, (Suit.SPADES, Suit.CLUBS, Suit.DIAMONDS))
 
         # Teleport to table_play_phase
         self.engine.current_state = self.engine.table_play_phase

@@ -9,7 +9,7 @@ from game_context import GameContext
 from player import Player
 from player_view import PlayerView
 from tensors import add_card, remove_card
-from tests.test_utils import verify_mass_integrity
+from tests.test_utils import put_set, verify_mass_integrity
 
 
 class TestGameContextIntegrity(unittest.TestCase):
@@ -41,9 +41,7 @@ class TestGameContextIntegrity(unittest.TestCase):
         (Private Hand -> Table Tensors).
         """
         # 1. Setup Table with a "hook" (Set of Kings)
-        self.ctx.table_sets[Suit.SPADES, Rank.KING] = 1
-        self.ctx.table_sets[Suit.HEARTS, Rank.KING] = 1
-        self.ctx.table_sets[Suit.CLUBS, Rank.KING] = 1
+        put_set(self.ctx, Rank.KING, (Suit.SPADES, Suit.HEARTS, Suit.CLUBS))
 
         # 2. Give player the 4th King to extend the set
         p0 = self.ctx.players[0]

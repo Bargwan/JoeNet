@@ -4,7 +4,7 @@ The engines (engine.py, fast_engine.py) decide whose decision it is; this module
 holds the cards, applies each action, lists the legal actions and scores rounds.
 """
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -33,13 +33,24 @@ ACE_HIGH = 13
 @dataclass(slots=True)
 class TableRun:
     """
-    One run on the table, stored by its end positions.
-    Positions follow the 14-column tensor layout: 0 = Ace (low), 1 = Two, ...,
-    12 = King, 13 = Ace (high). A run can only grow at its ends (rules.md Section 6).
+    One run on the table: its suit, end positions, cards (low end first) and the
+    player who laid it. Positions follow the 14-column tensor layout: 0 = Ace
+    (low), 1 = Two, ..., 12 = King, 13 = Ace (high). A run can only grow at its
+    ends (rules.md Section 6).
     """
     suit: int
     low: int
     high: int
+    cards: list = field(default_factory=list)
+    owner: int | None = None
+
+
+@dataclass(slots=True)
+class TableSet:
+    """One set on the table: its rank, cards and the player who laid it."""
+    rank: int
+    cards: list = field(default_factory=list)
+    owner: int | None = None
 
 
 def _run_positions(rank: int) -> tuple:
@@ -77,7 +88,9 @@ class GameContext:
         # Cards in sets and in runs on the table (counts per card)
         self.table_sets = np.zeros((4, 14), dtype=np.int8)
         self.table_runs = np.zeros((4, 14), dtype=np.int8)
-        # Each run on the table as its own record; table_runs above is their running total.
+        # Each meld on the table as its own record; table_sets and table_runs above are
+        # their running totals.
+        self.sets_on_table: list[TableSet] = []
         self.runs_on_table: list[TableRun] = []
         # Discards that can no longer be taken: everything in the pile except an available top card
         self.dead_cards = np.zeros((4, 14), dtype=np.int8)
@@ -131,6 +144,7 @@ class GameContext:
 
         self.table_sets.fill(0)
         self.table_runs.fill(0)
+        self.sets_on_table.clear()
         self.runs_on_table.clear()
         self.dead_cards.fill(0)
 
@@ -357,12 +371,15 @@ class GameContext:
 
         for meld, cards in laid:
             table = self.table_runs if meld[0] == 'run' else self.table_sets
+            removed = []
             for suit, rank in cards:
-                player.remove_card(suit, rank)
+                removed.append(player.remove_card(suit, rank))
                 add_card(table, suit, rank)
             if meld[0] == 'run':
                 _, suit, start = meld
-                self.runs_on_table.append(TableRun(suit, start, start + 3))
+                self.runs_on_table.append(TableRun(suit, start, start + 3, removed, player_idx))
+            else:
+                self.sets_on_table.append(TableSet(meld[1], removed, player_idx))
         player.is_down = True
 
     def auto_place_cards(self, player_idx):
@@ -385,8 +402,8 @@ class GameContext:
                 suit, rank = int(card.suit), int(card.rank)
                 destinations = self.placement_destinations(suit, rank)
                 if destinations:
-                    player.remove_card(suit, rank)
-                    self._place_on_table(suit, rank, destinations[-1])  # runs listed after sets
+                    removed = player.remove_card(suit, rank)
+                    self._place_on_table(removed, destinations[-1])  # runs listed after sets
                     placed = True
 
     def is_key_card(self, suit, rank):
@@ -430,18 +447,22 @@ class GameContext:
         destinations = self.placement_destinations(suit, rank)
         return Destination.RUN_LOW_END in destinations or Destination.RUN_HIGH_END in destinations
 
-    def _place_on_table(self, suit, rank, destination):
+    def _place_on_table(self, card, destination):
         """Puts a card (already removed from a hand) onto a meld at the chosen destination."""
-        rank = rank % 13
+        suit, rank = int(card.suit), int(card.rank)
         if destination == Destination.ON_SET:
+            # Any set of this rank: they are interchangeable (see placement_destinations).
+            next(s for s in self.sets_on_table if s.rank == rank).cards.append(card)
             add_card(self.table_sets, suit, rank)
             return
 
         run, pos = self._find_run_end(suit, rank, destination)
         if destination == Destination.RUN_LOW_END:
             run.low = pos
+            run.cards.insert(0, card)
         else:
             run.high = pos
+            run.cards.append(card)
         add_card(self.table_runs, suit, rank)
 
     def execute_discard(self, player_idx, card_index):
@@ -479,8 +500,7 @@ class GameContext:
         if destination not in self.placement_destinations(suit, rank):
             raise ValueError(f"{card} cannot be placed at destination {destination}.")
 
-        player.remove_card(suit, rank)
-        self._place_on_table(suit, rank, destination)
+        self._place_on_table(player.remove_card(suit, rank), destination)
 
     def start_may_i_checks(self):
         """Starts the May-I offer with the player immediately clockwise of the active player."""
@@ -532,7 +552,10 @@ class GameContext:
         # Copy NumPy Tensors
         new_ctx.table_sets = self.table_sets.copy()
         new_ctx.table_runs = self.table_runs.copy()
-        new_ctx.runs_on_table = [TableRun(r.suit, r.low, r.high) for r in self.runs_on_table]
+        new_ctx.sets_on_table = [TableSet(s.rank, list(s.cards), s.owner)
+                                 for s in self.sets_on_table]
+        new_ctx.runs_on_table = [TableRun(r.suit, r.low, r.high, list(r.cards), r.owner)
+                                 for r in self.runs_on_table]
         new_ctx.dead_cards = self.dead_cards.copy()
 
         new_ctx.player_discard_counts = self.player_discard_counts.copy()
