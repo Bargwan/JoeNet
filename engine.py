@@ -103,14 +103,16 @@ class JoeEngine(EngineDriver, StateMachine):
             | go_down_decision.to(discard_phase, cond="action_is_wait")
     )
     commit_melds = (
-            going_down.to(round_end, cond="stalemate_reached")
+            going_down.to(round_end, cond="hand_is_empty")
+            | going_down.to(round_end, cond="stalemate_reached")
             | going_down.to(table_play_phase)
     )
 
     # --- Phase: Table Play ---
     perform_table_play = table_play_phase.to(processing_table_play)
     evaluate_table_play = (
-            processing_table_play.to(round_end, cond="stalemate_reached")
+            processing_table_play.to(round_end, cond="hand_is_empty")
+            | processing_table_play.to(round_end, cond="stalemate_reached")
             | processing_table_play.to(table_play_phase)
     )
     end_table_play = (
@@ -187,7 +189,7 @@ class JoeEngine(EngineDriver, StateMachine):
         return self.ctx.round_cap_reached()
 
     def stalemate_reached(self):
-        # A player with no cards left has gone out instead, which ends the round normally.
+        # Checked after hand_is_empty: a player with no cards left has gone out instead.
         return bool(self.ctx.active_player.hand_list) and self.ctx.is_stalemate()
 
     # ========================================================================

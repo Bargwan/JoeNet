@@ -15,6 +15,8 @@ def main():
                         help="Which agent to test against the HeuristicAgent baseline.")
     parser.add_argument("--games", type=int, default=100, help="Number of games to simulate.")
     parser.add_argument("--players", type=int, default=4, choices=[3, 4], help="Number of players.")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="First game seed, to make the run repeatable (default: unseeded).")
 
     args = parser.parse_args()
     print(f"\nInitializing {args.players}P Arena | Mode: {args.mode.upper()} | Games: {args.games}")
@@ -28,6 +30,7 @@ def main():
         name=f"{args.mode.upper()} EVALUATION",
         agents=agents,
         num_games=args.games,
+        seed=args.seed,
     )
 
     runner = TournamentRunner(config)

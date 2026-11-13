@@ -519,6 +519,49 @@ def test_may_i_caller_takes_discard_plus_one_stock_card(engine_cls):
 
 
 # ---------------------------------------------------------------------------
+# Section 6: going out ends the round immediately
+# ---------------------------------------------------------------------------
+
+def rig_turn(engine_cls, hand, stock_top, down=False):
+    """First turn: the active player holds `hand` and will draw `stock_top`."""
+    ctx, engine = start_first_turn(engine_cls)
+    player = ctx.active_player
+    player.hand_list.clear()
+    player.private_hand.fill(0)
+    player.receive_cards(hand)
+    player.is_down = down
+    ctx.deck.append(stock_top)
+    engine.apply(PickStock())
+    may_i_offers(ctx, engine)
+    return ctx, engine
+
+
+@pytest.mark.parametrize("engine_cls", ENGINES)
+def test_placing_the_last_card_ends_the_round_at_once(engine_cls):
+    ctx, engine = rig_turn(engine_cls, [Card(C, Rank.SEVEN, 1)], Card(D, Rank.SEVEN, 1),
+                           down=True)
+    put_set(ctx, Rank.SEVEN, (S, H, C))
+    engine.apply(Place(C, Rank.SEVEN, Destination.ON_SET))
+    assert ctx.current_round_idx == 0
+
+    engine.apply(Place(D, Rank.SEVEN, Destination.ON_SET))  # last card
+
+    assert ctx.last_round_result == 'out'
+    assert ctx.current_round_idx == 1
+
+
+@pytest.mark.parametrize("engine_cls", ENGINES)
+def test_going_down_with_every_card_ends_the_round_at_once(engine_cls):
+    hand = three_of(Rank.SEVEN) + [Card(S, Rank.NINE), Card(H, Rank.NINE)]
+    ctx, engine = rig_turn(engine_cls, hand, Card(D, Rank.NINE))
+
+    engine.apply(GoDown((('set', Rank.SEVEN), ('set', Rank.NINE))))
+
+    assert ctx.last_round_result == 'out'
+    assert ctx.current_round_idx == 1
+
+
+# ---------------------------------------------------------------------------
 # Section 7: Stock exhaustion
 # ---------------------------------------------------------------------------
 

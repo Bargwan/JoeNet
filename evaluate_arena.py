@@ -165,6 +165,12 @@ def _worker_simulate_single_game(config, seed=None):
     }
 
 
+def _play_game_task(task):
+    """Pool task: plays one game from a (config, seed) pair."""
+    config, seed = task
+    return _worker_simulate_single_game(config, seed)
+
+
 @dataclass
 class TournamentConfig:
     """
@@ -174,6 +180,9 @@ class TournamentConfig:
     name: str
     agents: list
     num_games: int = 100
+    # First game seed: games use seed, seed+1, ... so a run can be repeated exactly
+    # (see GameContext). None plays unseeded games.
+    seed: int | None = None
     log_round_caps: bool = False  # Log the hands of rounds ended by the max_turns safety net
 
     def __post_init__(self):
@@ -187,10 +196,16 @@ class TournamentRunner:
     def __init__(self, config: TournamentConfig):
         self.config = config
 
+    def _tasks(self):
+        """(config, seed) for each game."""
+        first = self.config.seed
+        return [(self.config, None if first is None else first + i)
+                for i in range(self.config.num_games)]
+
     def simulate(self) -> dict:
         """Plays one game in this process (useful for debugging)."""
         return self._aggregate_and_print(
-            [_worker_simulate_single_game(self.config)], time.time())
+            [_play_game_task(self._tasks()[0])], time.time())
 
     def simulate_parallel(self) -> dict:
         """Plays all the games across CPU cores, one game per task."""
@@ -203,13 +218,13 @@ class TournamentRunner:
         num_workers = max(1, multiprocessing.cpu_count() - 1)
 
         # One task per game, so idle cores pick up the next game
-        tasks = [self.config for _ in range(self.config.num_games)]
+        tasks = self._tasks()
 
         print(f"Distributing {self.config.num_games} games across {num_workers} cores...")
 
         with multiprocessing.Pool(num_workers) as pool:
             results = list(tqdm(
-                pool.imap_unordered(_worker_simulate_single_game, tasks),
+                pool.imap_unordered(_play_game_task, tasks),
                 total=self.config.num_games,
                 desc="Evaluating Arena",
                 unit="game",

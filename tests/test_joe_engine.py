@@ -878,9 +878,9 @@ class TestJoeEngine(unittest.TestCase):
         self.ctx.active_player_idx = 0
         player = self.ctx.players[0]
 
-        # Give player a dummy card
+        # Give the player a 7 to play, and a King to keep (so the round continues)
         target_card = Card(Suit.HEARTS, Rank.SEVEN, deck_index=0)
-        player.receive_cards([target_card])
+        player.receive_cards([target_card, Card(Suit.CLUBS, Rank.KING)])
 
         put_set(self.ctx, Rank.SEVEN, (Suit.SPADES, Suit.CLUBS, Suit.DIAMONDS))
 
@@ -898,7 +898,7 @@ class TestJoeEngine(unittest.TestCase):
         )
 
         # ASSERT: Data movement
-        self.assertEqual(len(player.hand_list), 0, "Card should be removed from hand.")
+        self.assertEqual(len(player.hand_list), 1, "The 7 should be removed from hand.")
         self.assertEqual(self.ctx.table_sets[Suit.HEARTS, Rank.SEVEN], 1,
                          "Card should appear on table.")
 

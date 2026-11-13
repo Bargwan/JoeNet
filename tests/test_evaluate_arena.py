@@ -146,5 +146,16 @@ class TestEvaluationArena(unittest.TestCase):
         self.assertEqual(play(), play())
 
 
+    def test_a_seeded_run_can_be_repeated(self):
+        def run():
+            agents = [HeuristicAgent(random_seed=i) for i in range(3)]
+            config = TournamentConfig(name="Repeat", agents=agents, num_games=1, seed=42)
+            return TournamentRunner(config).simulate()
+
+        first, second = run(), run()
+        first.pop('simulation_time'), second.pop('simulation_time')
+        self.assertEqual(first, second)
+
+
 if __name__ == '__main__':
     unittest.main()

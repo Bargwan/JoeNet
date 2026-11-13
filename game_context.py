@@ -164,13 +164,14 @@ class GameContext:
         else:
             random.shuffle(self.deck)
 
-        # 2. Deal 11 cards to each player
+        # 2. Deal 11 cards to each player from the top of the stock (the end of the list,
+        # where draws are taken from too)
         for _ in range(11):
             for player in self.players:
-                player.receive_cards([self.deck.pop(0)])
+                player.receive_cards([self.deck.pop()])
 
         # 3. Turn over the opening upcard (nobody discarded it)
-        self.discard_pile.append(self.deck.pop(0))
+        self.discard_pile.append(self.deck.pop())
         self.top_discarder_idx = None
         self.stock_draw_pending = False
         self.top_discard_available = True

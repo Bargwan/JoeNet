@@ -142,10 +142,10 @@ class JoeEngine(EngineDriver):
 
     def _continue_table_play(self):
         """
-        After melds change, the round ends at once if it is a stalemate (rules.md Section 8).
-        A player with no cards left has gone out instead, which ends the round normally.
+        After melds change, the round ends at once if the player has gone out (no
+        cards left, rules.md Section 6) or it is a stalemate (Section 8).
         """
-        if self.ctx.active_player.hand_list and self.ctx.is_stalemate():
+        if not self.ctx.active_player.hand_list or self.ctx.is_stalemate():
             self.current_state = self.round_end
             self.on_enter_round_end()
         else:
