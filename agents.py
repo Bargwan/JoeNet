@@ -26,17 +26,19 @@ from actions import (
 )
 from cards import Card, Rank, Suit
 from melds import find_melds, remove_meld
+from player_view import PlayerView
 from tensors import add_card, remove_card
 
 
 class Agent:
     """Base class for agents."""
 
-    def select_action(self, state_id, ctx, player_idx, legal):
+    def select_action(self, state_id, view, legal):
         """
         Returns the action to take: one of `legal`, the list from
-        ctx.legal_actions(player_idx, state_id). `state_id` names the decision,
-        e.g. 'pickup_decision'.
+        GameContext.legal_actions for this decision. `view` is the deciding
+        player's PlayerView (their own hand plus public information);
+        `state_id` names the decision, e.g. 'pickup_decision'.
         """
         raise NotImplementedError
 
@@ -47,7 +49,7 @@ class RandomAgent(Agent):
     def __init__(self, random_seed=None):
         self.rng = random.Random(random_seed)
 
-    def select_action(self, state_id, ctx, player_idx, legal):
+    def select_action(self, state_id, view, legal):
         """Picks one of the legal actions at random."""
         return self.rng.choice(legal)
 
@@ -62,7 +64,7 @@ class HeuristicAgent(Agent):
     def __init__(self, random_seed=None):
         self.rng = random.Random(random_seed)
 
-    def select_action(self, state_id, ctx, player_idx, legal):
+    def select_action(self, state_id, view, legal):
         """
         Chooses an action with simple rules for each decision:
         - Pickup: take the discard if it fits the table (when down, or when holding
@@ -74,27 +76,28 @@ class HeuristicAgent(Agent):
         - Table play: place every Key Card, preferring runs (at random) to sets.
         - Discard: discard the card with the lowest synergy score.
         """
-        player = ctx.players[player_idx]
+        player_idx = view.player_idx
+        player = view.me
         hand = player.hand_list
-        discard_top = ctx.discard_pile[-1] if ctx.discard_pile else None
+        discard_top = view.top_discard
 
         # --- Phase: PICKUP DECISION ---
         if state_id == 'pickup_decision' and discard_top:
             can_take_discard = PickDiscard() in legal
 
             # 1. Holding the objective but not down: take a discard that fits the table
-            if can_take_discard and not player.is_down and ctx.check_hand_objective(player_idx):
-                if ctx.is_key_card(int(discard_top.suit), int(discard_top.rank)):
+            if can_take_discard and not player.is_down and view.check_hand_objective(player_idx):
+                if view.is_key_card(int(discard_top.suit), int(discard_top.rank)):
                     return PickDiscard()
 
             # 2. Standard pickup logic
             if player.is_down:
-                if can_take_discard and ctx.is_key_card(int(discard_top.suit), int(discard_top.rank)):
+                if can_take_discard and view.is_key_card(int(discard_top.suit), int(discard_top.rank)):
                     return PickDiscard()
             elif can_take_discard:
-                if self._advances_objective(discard_top, player_idx, ctx):
+                if self._advances_objective(discard_top, player_idx, view):
                     return PickDiscard()
-                if self._is_useful_pickup(discard_top, player_idx, ctx):
+                if self._is_useful_pickup(discard_top, player_idx, view):
                     return PickDiscard()
 
             # 3. Otherwise draw from the stock
@@ -103,12 +106,12 @@ class HeuristicAgent(Agent):
         # --- Phase: MAY-I DECISION ---
         elif state_id == 'may_i_decision' and discard_top:
             # 1. The discard completes another meld towards the objective
-            if self._advances_objective(discard_top, player_idx, ctx):
+            if self._advances_objective(discard_top, player_idx, view):
                 return CallMayI()
 
             # 2. From Round 4 ([3, 3, 3]) on, also call for merely useful cards
-            if ctx.current_round_idx >= 3 and len(hand) <= 11:
-                if self._is_useful_pickup(discard_top, player_idx, ctx):
+            if view.current_round_idx >= 3 and len(hand) <= 11:
+                if self._is_useful_pickup(discard_top, player_idx, view):
                     return CallMayI()
 
             return Pass()
@@ -117,13 +120,13 @@ class HeuristicAgent(Agent):
         elif state_id == 'go_down_decision':
             if any(isinstance(a, GoDown) for a in legal):
                 # Go down if it leaves 5 or fewer cards that can't be placed
-                if self._calculate_projected_deadwood(ctx, player_idx) <= 5:
-                    return self._choose_go_down(ctx, player_idx, legal)
+                if self._calculate_projected_deadwood(view, player_idx) <= 5:
+                    return self._choose_go_down(view, player_idx, legal)
 
                 # Otherwise apply patience pressure
-                go_down_prob = self._calculate_go_down_probability(ctx, player_idx)
+                go_down_prob = self._calculate_go_down_probability(view, player_idx)
                 if self.rng.random() <= go_down_prob:
-                    return self._choose_go_down(ctx, player_idx, legal)
+                    return self._choose_go_down(view, player_idx, legal)
             return Wait()
 
         # --- Phase: TABLE PLAY DECISION ---
@@ -142,29 +145,29 @@ class HeuristicAgent(Agent):
 
         # --- Phase: DISCARD DECISION ---
         elif state_id == 'discard_phase' and hand:
-            req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
+            req_sets, req_runs = view.config.objective_map[view.current_round_idx]
             base_progress = self._get_objective_progress(player.private_hand, req_sets, req_runs,
-                                                         ctx)
+                                                         view)
 
             best_discard = None
             lowest_synergy = float('inf')
 
             # After 15 circuits, add noise to break repeated discard cycles
-            is_stuck = ctx.current_circuit > 15
+            is_stuck = view.current_circuit > 15
 
             for card in hand:
-                synergy = self._calculate_synergy(card, hand, ctx, player_idx)
+                synergy = self._calculate_synergy(card, hand, view, player_idx)
 
                 if is_stuck and 0 < synergy < 2000:
                     synergy += self.rng.uniform(-40, 40)
 
                 # Never discard a card that the objective progress depends on
-                if not player.is_down and self._breaks_objective(card, player_idx, ctx,
+                if not player.is_down and self._breaks_objective(card, player_idx, view,
                                                                  base_progress):
                     synergy += 10000
 
                 # Penalize high point values to dump heavy deadwood
-                deadwood_val = ctx.config.card_penalty(card.rank)
+                deadwood_val = view.config.card_penalty(card.rank)
                 synergy -= (deadwood_val / 100.0)
 
                 if synergy < lowest_synergy:
@@ -177,7 +180,7 @@ class HeuristicAgent(Agent):
         # --- FALLBACK ---
         return self.rng.choice(legal)
 
-    def _choose_go_down(self, ctx, player_idx, legal):
+    def _choose_go_down(self, view, player_idx, legal):
         """
         The GoDown (of those in `legal`) that leaves the lowest penalty value in
         hand once every placeable card has been placed. Ties are broken at random.
@@ -188,7 +191,7 @@ class HeuristicAgent(Agent):
 
         scored = []
         for option in options:
-            future = ctx.clone()
+            future = view.lookahead()
             future.go_down(player_idx, list(option.melds))
             future._place_key_cards(player_idx)
             scored.append((future.hand_penalty(player_idx), option))
@@ -200,15 +203,15 @@ class HeuristicAgent(Agent):
     # DECISION HELPERS
     # ==========================================
 
-    def _is_useful_pickup(self, target_card, player_idx, ctx):
+    def _is_useful_pickup(self, target_card, player_idx, view):
         """
         True if the card is near a meld the hand still needs: same rank as a held
         card (sets), or same suit within 2 ranks of a held card (runs). A duplicate
         of a held card is refused when only runs are still needed.
         """
-        player = ctx.players[player_idx]
+        player = view.me
         hand = player.hand_list
-        req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
+        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
 
         has_sets = find_melds(player.private_hand, req_sets, 0) is not None
         has_runs = find_melds(player.private_hand, 0, req_runs) is not None
@@ -242,7 +245,7 @@ class HeuristicAgent(Agent):
 
         return False
 
-    def _calculate_synergy(self, target_card, hand_list, ctx, player_idx):
+    def _calculate_synergy(self, target_card, hand_list, view, player_idx):
         """
         How much the hand wants to keep this card; the discard logic drops the
         lowest. Once the objective is held or the player is down, Key Cards score
@@ -251,22 +254,22 @@ class HeuristicAgent(Agent):
         nearby same-rank / same-suit cards, and duplicates score -500 when only
         runs are needed.
         """
-        player = ctx.players[player_idx]
-        has_objective = ctx.check_hand_objective(player_idx)
+        player = view.me
+        has_objective = view.check_hand_objective(player_idx)
         is_down = player.is_down
 
         # 1. Key Card Phase (Objective met or already down)
         if has_objective or is_down:
-            if ctx.is_key_card(int(target_card.suit), int(target_card.rank)):
-                num_players = len(ctx.players)
-                next_player = ctx.players[(player_idx + 1) % num_players]
-                if next_player.is_down and len(next_player.hand_list) <= 2:
+            if view.is_key_card(int(target_card.suit), int(target_card.rank)):
+                num_players = view.num_players
+                next_player = view.players[(player_idx + 1) % num_players]
+                if next_player.is_down and next_player.hand_size <= 2:
                     return 4000  # Radioactive
                 return 2000  # Standard Key Card
             return 0  # Garbage if not a key card
 
         # 2. Drafting Phase (Pre-Objective)
-        req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
+        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
         has_sets = find_melds(player.private_hand, req_sets, 0) is not None
         has_runs = find_melds(player.private_hand, 0, req_runs) is not None
 
@@ -292,14 +295,14 @@ class HeuristicAgent(Agent):
 
         return int(synergy)
 
-    def _calculate_projected_deadwood(self, ctx, player_idx):
+    def _calculate_projected_deadwood(self, view, player_idx):
         """
         Number of cards (not points) that would stay in hand after going down
         with the first valid melds and placing every Key Card. If the objective
         isn't met, the whole hand.
         """
-        player = ctx.players[player_idx]
-        req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
+        player = view.me
+        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
 
         melds = find_melds(player.private_hand, req_sets, req_runs)
         if melds is None:
@@ -313,61 +316,61 @@ class HeuristicAgent(Agent):
         remaining_count = 0
         for suit in range(4):
             for rank in range(13):
-                if remaining[suit, rank] > 0 and not ctx.is_key_card(suit, rank):
+                if remaining[suit, rank] > 0 and not view.is_key_card(suit, rank):
                     remaining_count += int(remaining[suit, rank])
         return remaining_count
 
-    def _calculate_go_down_probability(self, ctx, player_idx):
+    def _calculate_go_down_probability(self, view, player_idx):
         """
         Chance of going down now: at least 0.5, rising with circuits played
         (relative to 8 + round index) and with how few cards a down opponent holds.
         """
         prob = 0.5
-        patience_threshold = 8.0 + ctx.current_round_idx
-        turn_pressure = ctx.current_circuit / patience_threshold
+        patience_threshold = 8.0 + view.current_round_idx
+        turn_pressure = view.current_circuit / patience_threshold
         prob = max(prob, turn_pressure)
 
-        for i, p in enumerate(ctx.players):
+        for i, p in enumerate(view.players):
             if i != player_idx and p.is_down:
-                cards_left = len(p.hand_list)
+                cards_left = p.hand_size
                 prob = max(prob, 1.0 - (cards_left * 0.1))
 
         return min(1.0, prob)
 
-    def _advances_objective(self, discard_card, player_idx, ctx):
+    def _advances_objective(self, discard_card, player_idx, view):
         """
         True if adding this card lets the hand complete more of the objective's
         melds than before. False if the objective is already met.
         """
-        player = ctx.players[player_idx]
-        req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
+        player = view.me
+        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
 
         if find_melds(player.private_hand, req_sets, req_runs) is not None:
             return False
 
-        base_progress = self._get_objective_progress(player.private_hand, req_sets, req_runs, ctx)
+        base_progress = self._get_objective_progress(player.private_hand, req_sets, req_runs, view)
         temp_tensor = player.private_hand.copy()
         suit, rank = discard_card.suit.value, discard_card.rank.value
         add_card(temp_tensor, suit, rank)
 
-        new_progress = self._get_objective_progress(temp_tensor, req_sets, req_runs, ctx)
+        new_progress = self._get_objective_progress(temp_tensor, req_sets, req_runs, view)
         return new_progress > base_progress
 
-    def _breaks_objective(self, candidate_card, player_idx, ctx, base_progress):
+    def _breaks_objective(self, candidate_card, player_idx, view, base_progress):
         """True if removing this card lowers the objective progress below `base_progress`."""
         if base_progress == 0:
             return False
-        player = ctx.players[player_idx]
-        req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
+        player = view.me
+        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
 
         temp_tensor = player.private_hand.copy()
         suit, rank = candidate_card.suit.value, candidate_card.rank.value
         remove_card(temp_tensor, suit, rank)
 
-        new_progress = self._get_objective_progress(temp_tensor, req_sets, req_runs, ctx)
+        new_progress = self._get_objective_progress(temp_tensor, req_sets, req_runs, view)
         return new_progress < base_progress
 
-    def _get_objective_progress(self, tensor, req_sets, req_runs, ctx):
+    def _get_objective_progress(self, tensor, req_sets, req_runs, view):
         """The largest number of the objective's melds this hand can complete."""
         for total in range(req_sets + req_runs, 0, -1):
             for s in range(min(total, req_sets), -1, -1):
@@ -415,14 +418,14 @@ class ProbabilisticAgent(HeuristicAgent):
     # OBJECTIVE-FIRST MODE
     # ==========================================
 
-    def _objective_chance(self, hand_tensor, ctx, player_idx):
+    def _objective_chance(self, hand_tensor, view, player_idx):
         """Chance of completing the round objective from this hand (p_win)."""
-        req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
-        p_win, _ = self._find_best_seed_allocation(hand_tensor, req_sets, req_runs, ctx,
+        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
+        p_win, _ = self._find_best_seed_allocation(hand_tensor, req_sets, req_runs, view,
                                                    player_idx)
         return p_win
 
-    def _best_discard_for_objective(self, hand_tensor, ctx, player_idx):
+    def _best_discard_for_objective(self, hand_tensor, view, player_idx):
         """
         (chance, card) for the discard that keeps the best chance of completing
         the objective; among equal chances, the highest-value card.
@@ -435,38 +438,38 @@ class ProbabilisticAgent(HeuristicAgent):
                 remaining = hand_tensor.copy()
                 remove_card(remaining, suit, rank)
                 card = Card(Suit(suit), Rank(rank))
-                key = (self._objective_chance(remaining, ctx, player_idx),
-                       ctx.config.card_penalty(card.rank))
+                key = (self._objective_chance(remaining, view, player_idx),
+                       view.config.card_penalty(card.rank))
                 if best is None or key > best[0]:
                     best = (key, card)
         return best[0][0], best[1]
 
-    def _chase_objective(self, state_id, ctx, player_idx, legal):
+    def _chase_objective(self, state_id, view, player_idx, legal):
         """Pickup, May-I and discard decisions while the objective isn't held yet."""
-        hand_tensor = ctx.players[player_idx].private_hand
+        hand_tensor = view.me.private_hand
 
         if state_id == 'discard_phase':
-            _, card = self._best_discard_for_objective(hand_tensor, ctx, player_idx)
+            _, card = self._best_discard_for_objective(hand_tensor, view, player_idx)
             return Discard(card.suit, card.rank)
 
-        discard_top = ctx.discard_pile[-1]
+        discard_top = view.top_discard
         with_discard = hand_tensor.copy()
         add_card(with_discard, int(discard_top.suit), int(discard_top.rank))
-        baseline = self._objective_chance(hand_tensor, ctx, player_idx)
+        baseline = self._objective_chance(hand_tensor, view, player_idx)
 
         if state_id == 'pickup_decision':
             if PickDiscard() in legal:
-                after, _ = self._best_discard_for_objective(with_discard, ctx, player_idx)
+                after, _ = self._best_discard_for_objective(with_discard, view, player_idx)
                 if after > baseline * self.pickup_ratio:
                     return PickDiscard()
             return PickStock()
 
         # May-I: the discard (and a penalty card) join the hand with no discard
-        if self._objective_chance(with_discard, ctx, player_idx) > baseline * self.may_i_ratio:
+        if self._objective_chance(with_discard, view, player_idx) > baseline * self.may_i_ratio:
             return CallMayI()
         return Pass()
 
-    def _get_penalty_weights(self, ctx):
+    def _get_penalty_weights(self, view):
         """
         Generates a cached (4, 14) tensor where each index holds the normalized
         penalty value of that specific card (e.g., 0.20 for Aces, 0.05 for Twos).
@@ -480,7 +483,7 @@ class ProbabilisticAgent(HeuristicAgent):
             # Divide by 100 here to save operations during the evaluation loop.
             # Column 13 (the high Ace) stays 0 so each Ace is counted once.
             for rank in range(13):
-                weights[:, rank] = ctx.config.card_penalty(rank) / 100.0
+                weights[:, rank] = view.config.card_penalty(rank) / 100.0
             self._cached_penalty_weights = weights
 
         return self._cached_penalty_weights
@@ -524,7 +527,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
         return max(0.0, 1.0 - cumulative_miss_prob)
 
-    def _get_expected_stock_value(self, ctx, hand_tensor, player_idx):
+    def _get_expected_stock_value(self, view, hand_tensor, player_idx):
         """
         Average penalty value of a card not yet seen (stock or opponents' unknown
         cards), used as the value of a blind stock card.
@@ -533,8 +536,8 @@ class ProbabilisticAgent(HeuristicAgent):
         Aces and Face cards are visible on the table, the stock is "safe" (~5 pts).
         If no Aces have been played, the stock is "radioactive" (~9+ pts).
         """
-        available = self._get_available_tensor(ctx, hand_tensor, player_idx)
-        weights = self._get_penalty_weights(ctx)
+        available = self._get_available_tensor(view, hand_tensor, player_idx)
+        weights = self._get_penalty_weights(view)
 
         total_unknown_cards = np.sum(available)
         if total_unknown_cards == 0:
@@ -545,7 +548,7 @@ class ProbabilisticAgent(HeuristicAgent):
         avg_points = (np.sum(available * weights) / total_unknown_cards) * 100.0
         return avg_points
 
-    def _evaluate_hand_state(self, hand_tensor, ctx, player_idx, horizon_offset=0):
+    def _evaluate_hand_state(self, hand_tensor, view, player_idx, horizon_offset=0):
         """
         THE MASTER EQUATION.
         Evaluates the literal Expected Value (EV) of a hand state in penalty points.
@@ -560,22 +563,22 @@ class ProbabilisticAgent(HeuristicAgent):
         sudden-death survival (Timeline A), scaled dynamically by the physical
         threat level (`p_lose`) of the opponents.
         """
-        is_down = ctx.players[player_idx].is_down
+        is_down = view.me.is_down
 
         if is_down:
             p_win = 1.0
             slotted_mask = np.zeros((4, 14), dtype=np.int8)
         else:
-            req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
+            req_sets, req_runs = view.config.objective_map[view.current_round_idx]
 
             p_win, slotted_mask = self._find_best_seed_allocation(
-                hand_tensor, req_sets, req_runs, ctx, player_idx, horizon_offset=horizon_offset
+                hand_tensor, req_sets, req_runs, view, player_idx, horizon_offset=horizon_offset
             )
             ace_max = np.maximum(slotted_mask[:, 0], slotted_mask[:, 13])
             slotted_mask[:, 0] = ace_max
             slotted_mask[:, 13] = ace_max
 
-        penalty_weights = self._get_penalty_weights(ctx)
+        penalty_weights = self._get_penalty_weights(view)
         total_hand_points = np.sum(hand_tensor * penalty_weights) * 100.0
 
         deadwood_tensor = np.clip(hand_tensor - slotted_mask, 0, None)
@@ -583,7 +586,7 @@ class ProbabilisticAgent(HeuristicAgent):
         for suit in range(4):
             for rank in range(14):
                 if deadwood_tensor[suit, rank] > 0:
-                    if np.any(ctx.table_sets[:, rank] > 0) or ctx._can_extend_run(suit, rank):
+                    if np.any(view.table_sets[:, rank] > 0) or view.can_extend_run(suit, rank):
                         deadwood_tensor[suit, rank] = 0
                         # Ensure the Ace's alter-ego is also zeroed out!
                         if rank == 0: deadwood_tensor[suit, 13] = 0
@@ -591,7 +594,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
         deadwood_points = np.sum(deadwood_tensor * penalty_weights) * 100.0
 
-        available_tensor = self._get_available_tensor(ctx, hand_tensor, player_idx)
+        available_tensor = self._get_available_tensor(view, hand_tensor, player_idx)
         unknown_deck_size = float(np.sum(available_tensor[:, 0:13]))
         unknown_deck_points = np.sum(available_tensor * penalty_weights) * 100.0
         avg_unknown_card_val = unknown_deck_points / max(1.0, unknown_deck_size)
@@ -599,7 +602,7 @@ class ProbabilisticAgent(HeuristicAgent):
         # ==========================================
         # 1. THE AVALANCHE THREAT
         # ==========================================
-        p_lose = self._calculate_avalanche_threat(ctx, player_idx, available_tensor,
+        p_lose = self._calculate_avalanche_threat(view, player_idx, available_tensor,
                                                   unknown_deck_size)
 
         # ==========================================
@@ -607,12 +610,12 @@ class ProbabilisticAgent(HeuristicAgent):
         # ==========================================
         opponents_expected_penalty = 0.0
 
-        for i, opp in enumerate(ctx.players):
+        for i, opp in enumerate(view.players):
             if i != player_idx:
-                opp_hand_size = len(opp.hand_list)
+                opp_hand_size = opp.hand_size
 
                 known_held_tensor = np.clip(
-                    ctx.player_pickup_counts[i] - ctx.player_discard_counts[i], 0, None)
+                    view.player_pickup_counts[i] - view.player_discard_counts[i], 0, None)
                 total_known_cards = float(np.sum(known_held_tensor[:, 0:13]))
 
                 if total_known_cards > opp_hand_size:
@@ -626,7 +629,7 @@ class ProbabilisticAgent(HeuristicAgent):
         # ==========================================
         # 3. THE MASTER EQUATION (Pairwise Difference)
         # ==========================================
-        num_opponents = len(ctx.players) - 1
+        num_opponents = view.num_players - 1
 
         current_physical_penalty = deadwood_points if is_down else total_hand_points
         future_blended_penalty = (p_win * deadwood_points) + (
@@ -705,7 +708,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
         return seeds
 
-    def _get_available_tensor(self, ctx, hand_tensor, player_idx):
+    def _get_available_tensor(self, view, hand_tensor, player_idx):
         """
         Copies (0-2) of each card not yet accounted for: two of every card, minus
         the table melds, buried discards, our hand, and cards opponents are known
@@ -713,16 +716,16 @@ class ProbabilisticAgent(HeuristicAgent):
         opponents' unseen cards are counted as available.
         """
         # 1. Start with the globally visible cards and our own hand
-        known_tensor = (ctx.table_sets +
-                        ctx.table_runs +
-                        ctx.dead_cards +
+        known_tensor = (view.table_sets +
+                        view.table_runs +
+                        view.dead_cards +
                         hand_tensor).copy()
 
         # 2. Add the cards we KNOW opponents are holding
-        for i in range(len(ctx.players)):
+        for i in range(view.num_players):
             if i != player_idx:
                 # Calculate exactly what they've picked up minus what they've discarded
-                known_held = np.clip(ctx.player_pickup_counts[i] - ctx.player_discard_counts[i], 0,
+                known_held = np.clip(view.player_pickup_counts[i] - view.player_discard_counts[i], 0,
                                      None)
                 known_tensor += known_held
 
@@ -730,7 +733,7 @@ class ProbabilisticAgent(HeuristicAgent):
         # np.clip ensures we don't drop below 0 if matrix math gets weird
         return np.clip(2 - known_tensor, 0, 2)
 
-    def _calculate_seed_probability(self, seed, ctx, available_tensor, unknown_deck_size,
+    def _calculate_seed_probability(self, seed, view, available_tensor, unknown_deck_size,
                                     horizon_offset=0):
         """
         Chance of completing a partial meld (seed) within the turns expected to
@@ -741,14 +744,14 @@ class ProbabilisticAgent(HeuristicAgent):
             return 1.0
 
         # --- DYNAMIC TICKING CLOCK ---
-        if len(ctx.players) == 3:
+        if view.num_players == 3:
             total_horizon = self.expected_horizon_3p
         else:
             total_horizon = self.expected_horizon_4p
 
         # Subtract the current circuit to find true remaining turns,
         # then add the virtual 'May-I' offset.
-        horizon = max(1.0, (total_horizon - ctx.current_circuit) + horizon_offset)
+        horizon = max(1.0, (total_horizon - view.current_circuit) + horizon_offset)
 
         if seed['type'] == 'set':
             target_rank = seed['target_rank']
@@ -771,7 +774,7 @@ class ProbabilisticAgent(HeuristicAgent):
         return 0.0
 
     def _find_best_seed_allocation(self, hand_tensor, req_sets,
-                                   req_runs, ctx, player_idx, horizon_offset=0):
+                                   req_runs, view, player_idx, horizon_offset=0):
         """
         Greedily picks, one meld at a time, the seed most likely to be completed,
         and multiplies their chances into p_win (greedy, so not guaranteed best).
@@ -793,11 +796,11 @@ class ProbabilisticAgent(HeuristicAgent):
             if not current_seeds:
                 break
 
-            available_tensor = self._get_available_tensor(ctx, working_hand, player_idx)
+            available_tensor = self._get_available_tensor(view, working_hand, player_idx)
             unknown_deck_size = float(np.sum(available_tensor[:, 0:13]))
             for seed in current_seeds:
                 seed['ev'] = self._calculate_seed_probability(
-                    seed, ctx, available_tensor, unknown_deck_size, horizon_offset=horizon_offset)
+                    seed, view, available_tensor, unknown_deck_size, horizon_offset=horizon_offset)
 
             # 3. Greedily pick the absolute highest probability seed
             best_seed = max(current_seeds, key=lambda x: x['ev'])
@@ -833,22 +836,22 @@ class ProbabilisticAgent(HeuristicAgent):
 
         return p_win, slotted_mask
 
-    def _calculate_avalanche_threat(self, ctx, player_idx, available_tensor, unknown_deck_size):
+    def _calculate_avalanche_threat(self, view, player_idx, available_tensor, unknown_deck_size):
         """
         Calculates the 1-turn sudden-death probability (p_lose) of an opponent going out.
         """
         physical_table_outs = 0.0
         for s in range(4):
             for r in range(1, 14):  # Exclude 0 to avoid double-counting Aces
-                if np.any(ctx.table_sets[:, r] > 0) or ctx._can_extend_run(s, r):
+                if np.any(view.table_sets[:, r] > 0) or view.can_extend_run(s, r):
                     physical_table_outs += float(available_tensor[s, r])
 
         p_draw_out_single = physical_table_outs / max(1.0, unknown_deck_size)
         p_safe = 1.0
 
-        for i, opp in enumerate(ctx.players):
+        for i, opp in enumerate(view.players):
             if i != player_idx:
-                opp_hand_size = len(opp.hand_list)
+                opp_hand_size = opp.hand_size
 
                 if opp.is_down:
                     if opp_hand_size == 0:
@@ -865,7 +868,7 @@ class ProbabilisticAgent(HeuristicAgent):
         p_lose = 1.0 - p_safe
         return max(0.01, min(0.99, p_lose))
 
-    def select_action(self, state_id, ctx, player_idx, legal):
+    def select_action(self, state_id, view, legal):
         """
         Overrides the rule-based heuristics with a 1-Ply Stochastic Lookahead.
 
@@ -879,15 +882,16 @@ class ProbabilisticAgent(HeuristicAgent):
         Rationale: Converts static rules into dynamic, localized math. The bot
         "feels" the weight of every action by looking exactly one turn into the future.
         """
-        player = ctx.players[player_idx]
+        player_idx = view.player_idx
+        player = view.me
         hand_tensor = player.private_hand
-        discard_top = ctx.discard_pile[-1] if ctx.discard_pile else None
+        discard_top = view.top_discard
 
         chasing = state_id == 'discard_phase' or (
             state_id in ('pickup_decision', 'may_i_decision') and discard_top is not None)
         if (self.objective_first and chasing and not player.is_down
-                and not ctx.check_hand_objective(player_idx)):
-            return self._chase_objective(state_id, ctx, player_idx, legal)
+                and not view.check_hand_objective(player_idx)):
+            return self._chase_objective(state_id, view, player_idx, legal)
 
         # ==========================================
         # 1. PREDATORY DISCARD (1-Ply Lookahead)
@@ -904,7 +908,7 @@ class ProbabilisticAgent(HeuristicAgent):
                 remove_card(hypo_tensor, suit, rank)
 
                 # Ask the EV Engine how good this resulting hand is
-                future_ev = self._evaluate_hand_state(hypo_tensor, ctx, player_idx)
+                future_ev = self._evaluate_hand_state(hypo_tensor, view, player_idx)
 
                 if future_ev > best_future_ev:
                     best_future_ev = future_ev
@@ -918,7 +922,7 @@ class ProbabilisticAgent(HeuristicAgent):
         # ==========================================
         elif state_id == 'pickup_decision' and discard_top:
             if PickDiscard() in legal:
-                baseline_ev = self._evaluate_hand_state(hand_tensor, ctx, player_idx)
+                baseline_ev = self._evaluate_hand_state(hand_tensor, view, player_idx)
 
                 # Step 1: Simulate the Pickup
                 hypo_tensor = hand_tensor.copy()
@@ -935,7 +939,7 @@ class ProbabilisticAgent(HeuristicAgent):
                             post_discard_tensor = hypo_tensor.copy()
                             remove_card(post_discard_tensor, s, r)
 
-                            ev = self._evaluate_hand_state(post_discard_tensor, ctx, player_idx)
+                            ev = self._evaluate_hand_state(post_discard_tensor, view, player_idx)
                             if ev > best_post_discard_ev:
                                 best_post_discard_ev = ev
 
@@ -950,10 +954,10 @@ class ProbabilisticAgent(HeuristicAgent):
         # ==========================================
         elif state_id == 'may_i_decision' and discard_top:
             # player_idx is the player being offered the May-I
-            hand_tensor = ctx.players[player_idx].private_hand
+            hand_tensor = view.me.private_hand
 
             # 1. Baseline: Hand as it is, with 0 offset
-            baseline_ev = self._evaluate_hand_state(hand_tensor, ctx, player_idx,
+            baseline_ev = self._evaluate_hand_state(hand_tensor, view, player_idx,
                                                     horizon_offset=0)
 
             hypo_tensor = hand_tensor.copy()
@@ -961,16 +965,16 @@ class ProbabilisticAgent(HeuristicAgent):
             add_card(hypo_tensor, suit, rank)
 
             # 2. Pickup: Hand + extra card, WITH the +1 'Virtual Turn' offset
-            pickup_ev = self._evaluate_hand_state(hypo_tensor, ctx, player_idx,
+            pickup_ev = self._evaluate_hand_state(hypo_tensor, view, player_idx,
                                                   horizon_offset=1)
 
-            stock_pts = self._get_expected_stock_value(ctx, hand_tensor, player_idx)
+            stock_pts = self._get_expected_stock_value(view, hand_tensor, player_idx)
 
             # --- THE AVALANCHE THREAT ---
-            available_est = self._get_available_tensor(ctx, hand_tensor, player_idx)
+            available_est = self._get_available_tensor(view, hand_tensor, player_idx)
             unknown_size_est = float(np.sum(available_est[:, 0:13]))
 
-            p_lose_est = self._calculate_avalanche_threat(ctx, player_idx, available_est,
+            p_lose_est = self._calculate_avalanche_threat(view, player_idx, available_est,
                                                           unknown_size_est)
 
             # The expected cost remains bound to a strict 1-turn sudden death evaluation
@@ -988,21 +992,23 @@ class ProbabilisticAgent(HeuristicAgent):
             if any(isinstance(a, GoDown) for a in legal):
 
                 # Option A: Wait (Sandbag). Our EV relies on keeping the table locked.
-                wait_ev = self._evaluate_hand_state(hand_tensor, ctx, player_idx)
+                wait_ev = self._evaluate_hand_state(hand_tensor, view, player_idx)
 
                 # Option B: Go Down. We simulate physically placing the melds.
-                hypo_ctx = ctx.clone()
+                hypo_ctx = view.lookahead()
                 hypo_ctx.auto_place_cards(player_idx)
                 hypo_hand_tensor = hypo_ctx.players[player_idx].private_hand
 
                 # Re-evaluate. The engine will notice our deadwood dropped, BUT it will also
                 # detect the new 'sparks' on the table and spike the opponents' Avalanche Threat!
-                go_down_ev = self._evaluate_hand_state(hypo_hand_tensor, hypo_ctx, player_idx)
+                go_down_ev = self._evaluate_hand_state(hypo_hand_tensor,
+                                                       PlayerView(hypo_ctx, player_idx),
+                                                       player_idx)
 
                 # If unlocking the table destroys our reward probability more than it
                 # saves us in penalty risk, the bot will naturally choose to sandbag!
                 if go_down_ev > wait_ev:
-                    return self._choose_go_down(ctx, player_idx, legal)
+                    return self._choose_go_down(view, player_idx, legal)
             return Wait()
 
         # ==========================================
@@ -1010,7 +1016,7 @@ class ProbabilisticAgent(HeuristicAgent):
         # ==========================================
         # Let the base HeuristicAgent handle playing on table melds,
         # as those are strictly rule-bound actions that don't require EV simulation.
-        return super().select_action(state_id, ctx, player_idx, legal)
+        return super().select_action(state_id, view, legal)
 
 
 class BayesianAgent(ProbabilisticAgent):

@@ -7,6 +7,7 @@ from cards import Card, Rank, Suit
 from config import JoeConfig
 from game_context import GameContext
 from player import Player
+from player_view import PlayerView
 from tensors import add_card, remove_card
 from tests.test_utils import verify_mass_integrity
 
@@ -530,7 +531,7 @@ class TestSeededGames(unittest.TestCase):
             engine.advance()
             while ctx.current_round_idx == 0:
                 state, idx = engine.decider()
-                engine.apply(agents[idx].select_action(state, ctx, idx,
+                engine.apply(agents[idx].select_action(state, PlayerView(ctx, idx),
                                                        ctx.legal_actions(idx, state)))
             return self.dealt_ids(ctx)
 

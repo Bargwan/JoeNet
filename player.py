@@ -22,6 +22,10 @@ class Player:
         self.score = 0
         self.may_is_used = 0
 
+    @property
+    def hand_size(self):
+        return len(self.hand_list)
+
     # --- ACTION METHODS ---
 
     def receive_cards(self, cards):

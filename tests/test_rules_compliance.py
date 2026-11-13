@@ -21,6 +21,7 @@ from engine import JoeEngine as SlowEngine
 from fast_engine import JoeEngine as FastEngine
 from game_context import GameContext, TableRun
 from melds import find_all_melds
+from player_view import PlayerView
 from tensors import add_card
 from tests.test_utils import ctx_with_hand, verify_mass_integrity
 
@@ -641,7 +642,7 @@ def test_round_cap_ends_the_round_after_max_turns_circuits(engine_cls):
     agents = [HeuristicAgent(random_seed=i) for i in range(4)]
     while ctx.current_round_idx == 0:
         state, idx = engine.decider()
-        engine.apply(agents[idx].select_action(state, ctx, idx, ctx.legal_actions(idx, state)))
+        engine.apply(agents[idx].select_action(state, PlayerView(ctx, idx), ctx.legal_actions(idx, state)))
 
     assert ctx.last_round_result == 'cap'
     assert all(p.score > 0 for p in ctx.players)  # scored normally

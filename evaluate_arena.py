@@ -13,6 +13,7 @@ from fast_engine import JoeEngine
 from game_context import GameContext
 from melds import find_melds
 from player import Player
+from player_view import PlayerView
 
 
 def _log_round_cap_hands(ctx):
@@ -94,7 +95,7 @@ def _worker_simulate_single_game(config, seed=None):
 
         agent = config.agents[active_idx]
 
-        action = agent.select_action(state_id, ctx, active_idx,
+        action = agent.select_action(state_id, PlayerView(ctx, active_idx),
                                      ctx.legal_actions(active_idx, state_id))
 
         if active_idx == 0 and isinstance(action, GoDown):

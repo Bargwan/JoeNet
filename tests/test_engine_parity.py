@@ -7,6 +7,7 @@ from engine import JoeEngine as SlowEngine
 # Import both engines to prove they behave identically
 from fast_engine import JoeEngine as FastEngine
 from game_context import GameContext
+from player_view import PlayerView
 
 
 class TestEngineParityAndBugs(unittest.TestCase):
@@ -120,7 +121,7 @@ class TestEngineParityAndBugs(unittest.TestCase):
             engine.advance()
             while (decision := engine.decider()) is not None:
                 state, idx = decision
-                engine.apply(agents[idx].select_action(state, ctx, idx,
+                engine.apply(agents[idx].select_action(state, PlayerView(ctx, idx),
                                                        ctx.legal_actions(idx, state)))
             return [p.score for p in ctx.players]
 

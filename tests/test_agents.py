@@ -16,6 +16,7 @@ from agents import HeuristicAgent, RandomAgent
 from cards import Card, Rank, Suit
 from config import JoeConfig
 from game_context import GameContext
+from player_view import PlayerView
 from tests.test_utils import ctx_with_hand
 
 
@@ -44,7 +45,7 @@ class TestBaselineAgents(unittest.TestCase):
         choices = set()
         # Run 100 times to ensure it stays legal and actually randomizes
         for _ in range(100):
-            action = agent.select_action('go_down_decision', None, 0, legal)
+            action = agent.select_action('go_down_decision', None, legal)
             self.assertIn(action, legal, f"RandomAgent chose an illegal action: {action}")
             choices.add(action)
 
@@ -73,7 +74,7 @@ class TestBaselineAgents(unittest.TestCase):
         # --- Scenario A: Round 0 ([3,3] - Sets Only) ---
         ctx.current_round_idx = 0
         legal = ctx.legal_actions(0, 'discard_phase')
-        action = agent.select_action('discard_phase', ctx, 0, legal)
+        action = agent.select_action('discard_phase', PlayerView(ctx, 0), legal)
         self.assertIn(
             action,
             [discard_9s, discard_10s],
@@ -83,7 +84,7 @@ class TestBaselineAgents(unittest.TestCase):
         # --- Scenario B: Round 2 ([4,4] - Runs Only) ---
         ctx.current_round_idx = 2
         legal = ctx.legal_actions(0, 'discard_phase')
-        action = agent.select_action('discard_phase', ctx, 0, legal)
+        action = agent.select_action('discard_phase', PlayerView(ctx, 0), legal)
         self.assertEqual(
             action,
             discard_7h,
@@ -112,12 +113,12 @@ class TestBaselineAgents(unittest.TestCase):
             Card(Suit.SPADES, Rank.TEN),
             Card(Suit.SPADES, Rank.JACK)
         ])
-        action = agent.select_action('may_i_decision', ctx, 0, legal)
+        action = agent.select_action('may_i_decision', PlayerView(ctx, 0), legal)
         self.assertEqual(action, Pass(), "In a [3,3] round, agent should PASS on a run-completing card.")
 
         ctx.discard_pile = [Card(Suit.HEARTS, Rank.SEVEN)]
         reset_hand_and_receive([Card(Suit.CLUBS, Rank.SEVEN), Card(Suit.DIAMONDS, Rank.SEVEN)])
-        action = agent.select_action('may_i_decision', ctx, 0, legal)
+        action = agent.select_action('may_i_decision', PlayerView(ctx, 0), legal)
         self.assertEqual(action, CallMayI(), "In a [3,3] round, agent should CALL on a set-completing card.")
 
     # =========================================================================
@@ -136,7 +137,7 @@ class TestBaselineAgents(unittest.TestCase):
         # Pressure = 3 / 8.0 = 0.375. max(0.5, 0.375) == 0.5.
         ctx.turns_this_round = 12
 
-        prob = agent._calculate_go_down_probability(ctx, 0)
+        prob = agent._calculate_go_down_probability(PlayerView(ctx, 0), 0)
 
         self.assertEqual(prob, 0.5,
                          "Baseline go_down probability should be 0.5 in safe conditions.")
@@ -156,7 +157,7 @@ class TestBaselineAgents(unittest.TestCase):
         # Pressure = 8 / 10.0 = 0.8
         ctx.turns_this_round = 32
 
-        prob = agent._calculate_go_down_probability(ctx, 0)
+        prob = agent._calculate_go_down_probability(PlayerView(ctx, 0), 0)
 
         self.assertEqual(prob, 0.8,
                          "Turn pressure should dynamically increase go_down probability to 0.8.")
@@ -174,7 +175,7 @@ class TestBaselineAgents(unittest.TestCase):
         ctx.players[1].is_down = True
         ctx.players[1].hand_list = [Card(Suit.SPADES, Rank.TWO), Card(Suit.HEARTS, Rank.THREE)]
 
-        prob = agent._calculate_go_down_probability(ctx, 0)
+        prob = agent._calculate_go_down_probability(PlayerView(ctx, 0), 0)
 
         self.assertAlmostEqual(prob, 0.8, places=2,
                                msg="Opponent threat should dynamically scale probability!")
@@ -206,7 +207,7 @@ class TestBaselineAgents(unittest.TestCase):
         # Action Mask: 0 (Draw Stock), 1 (Pickup Discard)
         legal = [PickStock(), PickDiscard()]
 
-        action = agent.select_action('pickup_decision', ctx, 0, legal)
+        action = agent.select_action('pickup_decision', PlayerView(ctx, 0), legal)
         self.assertEqual(
             action,
             PickDiscard(),
@@ -236,7 +237,7 @@ class TestBaselineAgents(unittest.TestCase):
         # Action Mask: 2 (May-I Call), 3 (May-I Pass)
         legal = [CallMayI(), Pass()]
 
-        action = agent.select_action('may_i_decision', ctx, 0, legal)
+        action = agent.select_action('may_i_decision', PlayerView(ctx, 0), legal)
         self.assertEqual(
             action,
             Pass(),
@@ -266,7 +267,7 @@ class TestBaselineAgents(unittest.TestCase):
         # Action Mask: 0 (Draw Stock), 1 (Pickup Discard)
         legal = [PickStock(), PickDiscard()]
 
-        action = agent.select_action('pickup_decision', ctx, 0, legal)
+        action = agent.select_action('pickup_decision', PlayerView(ctx, 0), legal)
         self.assertEqual(
             action,
             PickDiscard(),
@@ -293,7 +294,7 @@ class TestHeuristicTablePlay(unittest.TestCase):
 
     def choose(self):
         legal = self.ctx.legal_actions(0, 'table_play_phase')
-        return HeuristicAgent(random_seed=0).select_action('table_play_phase', self.ctx, 0, legal)
+        return HeuristicAgent(random_seed=0).select_action('table_play_phase', PlayerView(self.ctx, 0), legal)
 
     def test_prefers_a_run_over_a_set(self):
         self.player.receive_cards([Card(Suit.SPADES, Rank.SEVEN)])
@@ -315,7 +316,7 @@ class TestHeuristicGoDownChoice(unittest.TestCase):
     def choose(ctx, seed=0):
         """The GoDown the HeuristicAgent picks from player 0's options."""
         legal = ctx.legal_actions(0, 'go_down_decision')
-        return HeuristicAgent(random_seed=seed)._choose_go_down(ctx, 0, legal)
+        return HeuristicAgent(random_seed=seed)._choose_go_down(PlayerView(ctx, 0), 0, legal)
 
     @staticmethod
     def three(rank):
@@ -359,28 +360,28 @@ class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
 
     def test_discards_the_highest_value_card_that_does_not_help(self):
         ctx = ctx_with_hand(self.HAND)
-        action = self.agent().select_action('discard_phase', ctx, 0,
+        action = self.agent().select_action('discard_phase', PlayerView(ctx, 0),
                                             ctx.legal_actions(0, 'discard_phase'))
         self.assertEqual(action, Discard(Suit.CLUBS, Rank.ACE))
 
     def test_picks_up_a_card_that_builds_towards_the_objective(self):
         ctx = ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
-        action = self.agent().select_action('pickup_decision', ctx, 0,
+        action = self.agent().select_action('pickup_decision', PlayerView(ctx, 0),
                                             [PickStock(), PickDiscard()])
         self.assertEqual(action, PickDiscard())
 
     def test_draws_from_the_stock_when_the_discard_does_not_help(self):
         ctx = ctx_with_hand(self.HAND, discard_top=Card(Suit.CLUBS, Rank.TWO))
-        action = self.agent().select_action('pickup_decision', ctx, 0,
+        action = self.agent().select_action('pickup_decision', PlayerView(ctx, 0),
                                             [PickStock(), PickDiscard()])
         self.assertEqual(action, PickStock())
 
     def test_may_i_threshold_controls_calling(self):
         ctx = ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
         legal = [CallMayI(), Pass()]
-        self.assertEqual(self.agent(may_i_ratio=1.0).select_action('may_i_decision', ctx, 0,
+        self.assertEqual(self.agent(may_i_ratio=1.0).select_action('may_i_decision', PlayerView(ctx, 0),
                                                                    legal), CallMayI())
-        self.assertEqual(self.agent(may_i_ratio=1e9).select_action('may_i_decision', ctx, 0,
+        self.assertEqual(self.agent(may_i_ratio=1e9).select_action('may_i_decision', PlayerView(ctx, 0),
                                                                    legal), Pass())
 
     def test_uses_the_expected_value_logic_once_the_objective_is_held(self):
@@ -390,8 +391,8 @@ class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
         ctx = ctx_with_hand(self.SEVENS + nines + [Card(Suit.CLUBS, Rank.ACE),
                                                         Card(Suit.DIAMONDS, Rank.TWO)])
         legal = ctx.legal_actions(0, 'discard_phase')
-        self.assertEqual(self.agent().select_action('discard_phase', ctx, 0, legal),
-                         ProbabilisticAgent(random_seed=0).select_action('discard_phase', ctx, 0,
+        self.assertEqual(self.agent().select_action('discard_phase', PlayerView(ctx, 0), legal),
+                         ProbabilisticAgent(random_seed=0).select_action('discard_phase', PlayerView(ctx, 0),
                                                                          legal))
 
 
