@@ -392,5 +392,111 @@ class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
                                                                          legal))
 
 
+
+class TestProbabilisticAgentMaths(unittest.TestCase):
+    """The ProbabilisticAgent's probability and bookkeeping calculations."""
+
+    @staticmethod
+    def brute_force(hits_needed, deck, draws):
+        """Exact chance by enumerating every set of `draws` cards from `deck`."""
+        import itertools
+        hands = list(itertools.combinations(range(len(deck)), draws))
+        return sum(hits_needed([deck[i] for i in hand]) for hand in hands) / len(hands)
+
+    def test_chance_of_copies_matches_enumeration(self):
+        from agents import ProbabilisticAgent
+        # 9 unseen cards, 2 of them wanted; need both within 4 draws
+        deck = ['want', 'want'] + ['other'] * 7
+        exact = self.brute_force(lambda hand: hand.count('want') >= 2, deck, 4)
+        self.assertAlmostEqual(ProbabilisticAgent._chance_of_copies(2, 2, 9, 4), exact)
+
+    def test_chance_of_each_matches_enumeration(self):
+        from agents import ProbabilisticAgent
+        # A run missing two cards: one copy of 'a' left and two of 'b', among 8 unseen cards
+        deck = ['a', 'b', 'b'] + ['other'] * 5
+        exact = self.brute_force(lambda hand: 'a' in hand and 'b' in hand, deck, 3)
+        self.assertAlmostEqual(ProbabilisticAgent._chance_of_each([1, 2], 8, 3), exact)
+
+    def test_needing_several_cards_is_harder_than_each_alone(self):
+        from agents import ProbabilisticAgent
+        each_alone = (ProbabilisticAgent._chance_of_copies(1, 2, 40, 5)
+                      * ProbabilisticAgent._chance_of_copies(1, 2, 40, 5)
+                      * ProbabilisticAgent._chance_of_copies(1, 2, 40, 5))
+        self.assertLess(ProbabilisticAgent._chance_of_each([2, 2, 2], 40, 5), each_alone)
+
+    def test_remaining_draws_never_fall_below_the_minimum(self):
+        from agents import ProbabilisticAgent
+        ctx = GameContext(num_players=4)
+        ctx.turns_this_round = 4 * 50  # far past the expected round length
+        agent = ProbabilisticAgent(min_horizon=4)
+        self.assertEqual(agent._remaining_draws(PlayerView(ctx, 0)), 4)
+
+    def test_cards_an_opponent_laid_are_not_also_counted_as_held(self):
+        from agents import ProbabilisticAgent
+        ctx = GameContext(num_players=4)
+        ctx.deck.clear()
+        for p in ctx.players:
+            p.hand_list.clear()
+            p.private_hand.fill(0)
+        opponent = ctx.players[1]
+        opponent.receive_cards([Card(Suit.HEARTS, Rank.EIGHT), Card(Suit.CLUBS, Rank.EIGHT)]
+                               + [Card(s, Rank.NINE) for s in (Suit.SPADES, Suit.HEARTS,
+                                                               Suit.CLUBS)])
+        ctx.discard_pile.append(Card(Suit.SPADES, Rank.EIGHT))
+        ctx.active_player_idx = 1
+        ctx.execute_pickup_discard()  # the opponent picks up 8♠ ...
+        ctx.go_down(1, [('set', Rank.EIGHT), ('set', Rank.NINE)])  # ... and lays it
+
+        available = ProbabilisticAgent()._get_available_tensor(PlayerView(ctx, 0),
+                                                               ctx.players[0].private_hand, 0)
+        self.assertEqual(available[Suit.SPADES, Rank.EIGHT], 1)
+
+    def test_blind_card_value_counts_each_ace_once(self):
+        from agents import ProbabilisticAgent
+        ctx = GameContext(num_players=4)
+        for p in ctx.players:
+            p.hand_list.clear()
+            p.private_hand.fill(0)
+        value = ProbabilisticAgent()._get_expected_stock_value(
+            PlayerView(ctx, 0), ctx.players[0].private_hand, 0)
+        # Full deck: 8 copies each of 1 Ace (20), 6 low ranks (5), 6 high ranks (10)
+        self.assertAlmostEqual(value, 8 * (20 + 6 * 5 + 6 * 10) / 104, places=4)
+
+    def test_down_opponent_threat_follows_their_hand_size(self):
+        from agents import ProbabilisticAgent
+        ctx = GameContext(num_players=3)
+        for p in ctx.players:
+            p.hand_list.clear()
+            p.private_hand.fill(0)
+        put_set(ctx, Rank.SEVEN, (Suit.SPADES, Suit.HEARTS, Suit.CLUBS))
+        agent = ProbabilisticAgent(undown_threat=0.0)
+        ctx.players[1].is_down = True
+        ctx.players[1].receive_cards([Card(Suit.HEARTS, Rank.TWO)])
+        view = PlayerView(ctx, 0)
+        available = agent._get_available_tensor(view, ctx.players[0].private_hand, 0)
+        unknown = float(available[:, :13].sum())
+        k = float(available[:, Rank.SEVEN].sum()) / unknown  # only 7s are Key Cards
+        one_card = agent._calculate_avalanche_threat(view, 0, available, unknown)
+        self.assertAlmostEqual(one_card, 2 * k * (1 - k) + k * k, places=6)
+
+        ctx.players[1].receive_cards([Card(Suit.CLUBS, Rank.THREE)])
+        self.assertLess(agent._calculate_avalanche_threat(view, 0, available, unknown),
+                        one_card)
+
+    def test_going_out_is_no_likelier_than_completing_the_objective(self):
+        from agents import ProbabilisticAgent
+        ctx = ctx_with_hand([Card(s, Rank.SEVEN) for s in (Suit.SPADES, Suit.HEARTS,
+                                                           Suit.CLUBS)]
+                            + [Card(Suit.CLUBS, Rank.KING), Card(Suit.DIAMONDS, Rank.TWO)])
+        outlook = ProbabilisticAgent()._outlook(ctx.players[0].private_hand, PlayerView(ctx, 0), 0)
+        self.assertLessEqual(outlook['p_out'], outlook['p_win'])
+
+    def test_an_ace_is_next_to_both_the_two_and_the_king(self):
+        from agents import _run_distance
+        self.assertEqual(_run_distance(Rank.ACE, Rank.KING), 1)
+        self.assertEqual(_run_distance(Rank.ACE, Rank.TWO), 1)
+        self.assertEqual(_run_distance(Rank.QUEEN, Rank.ACE), 2)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -42,6 +42,7 @@ class PlayerView:
         self.dead_cards = _read_only(ctx.dead_cards)
         self.player_pickup_counts = _read_only(ctx.player_pickup_counts)
         self.player_discard_counts = _read_only(ctx.player_discard_counts)
+        self.player_laid_counts = _read_only(ctx.player_laid_counts)
 
     # --- Round state ---
 

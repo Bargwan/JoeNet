@@ -94,10 +94,12 @@ class GameContext:
         self.runs_on_table: list[TableRun] = []
         # Discards that can no longer be taken: everything in the pile except an available top card
         self.dead_cards = np.zeros((4, 14), dtype=np.int8)
-        # Per player [player, suit, column]: how many times each card was discarded / picked up
-        # this round (pickups include May-Is). Capped at 10.
+        # Per player [player, suit, column]: how many times each card was discarded, picked
+        # up (including May-Is) or laid on the table (going down or placing) this round.
+        # All public. Capped at 10.
         self.player_discard_counts = np.zeros((4, 4, 14), dtype=np.int8)
         self.player_pickup_counts = np.zeros((4, 4, 14), dtype=np.int8)
+        self.player_laid_counts = np.zeros((4, 4, 14), dtype=np.int8)
 
         # Game State Markers
         self.active_player_idx = 0
@@ -150,6 +152,7 @@ class GameContext:
 
         self.player_discard_counts.fill(0)
         self.player_pickup_counts.fill(0)
+        self.player_laid_counts.fill(0)
 
         for player in self.players:
             player.hand_list.clear()
@@ -376,6 +379,7 @@ class GameContext:
             for suit, rank in cards:
                 removed.append(player.remove_card(suit, rank))
                 add_card(table, suit, rank)
+                add_card(self.player_laid_counts[player_idx], suit, rank)
             if meld[0] == 'run':
                 _, suit, start = meld
                 self.runs_on_table.append(TableRun(suit, start, start + 3, removed, player_idx))
@@ -404,7 +408,8 @@ class GameContext:
                 destinations = self.placement_destinations(suit, rank)
                 if destinations:
                     removed = player.remove_card(suit, rank)
-                    self._place_on_table(removed, destinations[-1])  # runs listed after sets
+                    # runs are listed after sets, so this prefers a run
+                    self._place_on_table(player_idx, removed, destinations[-1])
                     placed = True
 
     def is_key_card(self, suit, rank):
@@ -448,9 +453,10 @@ class GameContext:
         destinations = self.placement_destinations(suit, rank)
         return Destination.RUN_LOW_END in destinations or Destination.RUN_HIGH_END in destinations
 
-    def _place_on_table(self, card, destination):
-        """Puts a card (already removed from a hand) onto a meld at the chosen destination."""
+    def _place_on_table(self, player_idx, card, destination):
+        """Puts a player's card (already removed from their hand) onto a meld at the destination."""
         suit, rank = int(card.suit), int(card.rank)
+        add_card(self.player_laid_counts[player_idx], suit, rank)
         if destination == Destination.ON_SET:
             # Any set of this rank: they are interchangeable (see placement_destinations).
             next(s for s in self.sets_on_table if s.rank == rank).cards.append(card)
@@ -501,7 +507,7 @@ class GameContext:
         if destination not in self.placement_destinations(suit, rank):
             raise ValueError(f"{card} cannot be placed at destination {destination}.")
 
-        self._place_on_table(player.remove_card(suit, rank), destination)
+        self._place_on_table(player_idx, player.remove_card(suit, rank), destination)
 
     def start_may_i_checks(self):
         """Starts the May-I offer with the player immediately clockwise of the active player."""
@@ -561,6 +567,7 @@ class GameContext:
 
         new_ctx.player_discard_counts = self.player_discard_counts.copy()
         new_ctx.player_pickup_counts = self.player_pickup_counts.copy()
+        new_ctx.player_laid_counts = self.player_laid_counts.copy()
 
         # Copy State Markers
         new_ctx.active_player_idx = self.active_player_idx

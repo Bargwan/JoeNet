@@ -31,8 +31,8 @@ from tqdm import tqdm
 from agents import HeuristicAgent, ProbabilisticAgent
 from evaluate_arena import TournamentConfig, _worker_simulate_single_game
 
-DEFAULTS = {'horizon': {3: 14.5, 4: 10.9}, 'risk': 1.0, 'pickup_ratio': 1.1,
-            'may_i_ratio': 1.5}
+DEFAULTS = {'horizon': {3: 14.5, 4: 10.9}, 'risk': 1.0, 'min_horizon': 3,
+            'pickup_ratio': 1.1, 'may_i_ratio': 1.5}
 CONTROL = 'Heuristic (control)'
 
 
@@ -41,6 +41,7 @@ def _settings(players, args):
     horizon_arg = 'expected_horizon_3p' if players == 3 else 'expected_horizon_4p'
     horizons = args.horizon or [DEFAULTS['horizon'][players]]
     risks = args.risk or [DEFAULTS['risk']]
+    floors = args.min_horizon or [DEFAULTS['min_horizon']]
     settings = {}
     for focus in args.focus:
         if focus == 'ev':
@@ -48,9 +49,10 @@ def _settings(players, args):
         else:
             ratios = itertools.product(args.pickup_ratio or [DEFAULTS['pickup_ratio']],
                                        args.may_i_ratio or [DEFAULTS['may_i_ratio']])
-        for horizon, risk, (pickup, may_i) in itertools.product(horizons, risks, list(ratios)):
-            kwargs = {horizon_arg: horizon, 'risk_weight': risk}
-            label = f"{focus} horizon={horizon:g} risk={risk:g}"
+        for horizon, risk, floor, (pickup, may_i) in itertools.product(horizons, risks, floors,
+                                                                       list(ratios)):
+            kwargs = {horizon_arg: horizon, 'risk_weight': risk, 'min_horizon': floor}
+            label = f"{focus} horizon={horizon:g} min={floor:g} risk={risk:g}"
             if focus == 'objective':
                 kwargs.update(objective_first=True, pickup_ratio=pickup, may_i_ratio=may_i)
                 label += f" pickup={pickup:g} may_i={may_i:g}"
@@ -85,6 +87,7 @@ def main():
     parser.add_argument('--horizon', type=float, nargs='+',
                         help='Expected round length in circuits (for this player count).')
     parser.add_argument('--risk', type=float, nargs='+', help='risk_weight values.')
+    parser.add_argument('--min-horizon', type=float, nargs='+', help='min_horizon values.')
     parser.add_argument('--focus', nargs='+', choices=['ev', 'objective'], default=['ev'],
                         help='Expected-value mode and/or objective-first mode.')
     parser.add_argument('--pickup-ratio', type=float, nargs='+',
@@ -96,7 +99,8 @@ def main():
 
     players = args.players
     seeds = range(args.seed, args.seed + args.games)
-    baseline = f"ev horizon={DEFAULTS['horizon'][players]:g} risk={DEFAULTS['risk']:g}"
+    baseline = (f"ev horizon={DEFAULTS['horizon'][players]:g} min={DEFAULTS['min_horizon']:g} "
+                f"risk={DEFAULTS['risk']:g}")
     settings = {baseline: {}, **_settings(players, args)}
 
     opponents = [HeuristicAgent(random_seed=100 * (i + 1)) for i in range(1, players)]
