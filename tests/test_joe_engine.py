@@ -904,15 +904,14 @@ class TestJoeEngine(unittest.TestCase):
 
     def test_table_play_phase_end_play(self):
         """
-        Verify triggering end_table_play routes to
-        discard_phase if cards remain, or round_end if the hand is empty.
+        Verify triggering end_table_play routes to discard_phase. (A hand that
+        empties during table play ends the round before this decision.)
         """
         from cards import Card, Rank, Suit
         self.ctx.active_player_idx = 0
         self.ctx.current_round_idx = 0
         player = self.ctx.players[0]
 
-        # --- Scenario A: Cards remain in hand ---
         player.receive_cards([Card(Suit.HEARTS, Rank.SEVEN, deck_index=0)])
         self.engine.current_state = self.engine.table_play_phase
 
@@ -922,20 +921,6 @@ class TestJoeEngine(unittest.TestCase):
             self.engine.state_id,
             "discard_phase",
             "Should route to discard_phase because hand is not empty."
-        )
-
-        # --- Scenario B: Hand is empty ---
-        player.hand_list = []
-        player.private_hand.fill(0)
-        self.engine.current_state = self.engine.table_play_phase
-
-        self.engine.end_table_play()
-
-        # Note: round_end automatically routes to dealing for Round 0
-        self.assertEqual(
-            self.engine.state_id,
-            "dealing",
-            "Should route to round_end (and cascade to dealing) because hand is empty."
         )
 
     def test_all_players_down_continues_play(self):

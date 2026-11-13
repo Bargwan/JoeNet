@@ -115,10 +115,9 @@ class JoeEngine(EngineDriver, StateMachine):
             | processing_table_play.to(round_end, cond="stalemate_reached")
             | processing_table_play.to(table_play_phase)
     )
-    end_table_play = (
-            table_play_phase.to(round_end, cond="hand_is_empty")
-            | table_play_phase.to(discard_phase, cond="hand_not_empty")
-    )
+    # A player whose hand empties goes out at once (above), so table play only
+    # ever ends with cards left to discard.
+    end_table_play = table_play_phase.to(discard_phase)
 
     # --- Phase: Discard ---
     perform_discard = discard_phase.to(processing_discard)

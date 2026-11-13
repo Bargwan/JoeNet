@@ -152,11 +152,9 @@ class JoeEngine(EngineDriver):
             self.current_state = self.table_play_phase
 
     def end_table_play(self):
-        if len(self.ctx.active_player.hand_list) == 0:
-            self.current_state = self.round_end
-            self.on_enter_round_end()
-        else:
-            self.current_state = self.discard_phase
+        # A player whose hand empties goes out at once (_continue_table_play), so
+        # table play only ever ends with cards left to discard.
+        self.current_state = self.discard_phase
 
     def perform_discard(self, card_index):
         self.current_state = self.processing_discard
