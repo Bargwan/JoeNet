@@ -15,9 +15,12 @@ JoeNet builds computer players for **Joe**, a multiplayer imperfect-information 
 | :--- | :--- |
 | `rules.md` | The rules of Joe. The authority on game behaviour. |
 | `cards.py` | `Suit`, `Rank`, `Card` and the 104-card double deck. |
-| `config.py` | `JoeConfig`: penalty points, round objectives, round cap. |
+| `config.py` | `JoeConfig`: penalty points, round objectives, May-I limit, round cap. |
 | `player.py` | `Player`: a hand, score and round status. |
+| `tensors.py` | Helpers for 4 × 14 card-count tensors. |
+| `melds.py` | Meld search: every way a hand can meet an objective (cached). |
 | `game_context.py` | `GameContext`: the full game state and every rule that changes it. |
+| `player_view.py` | `PlayerView`: what one player may know; what agents receive (Section 7). |
 | `actions.py` | The action types a player can take (Section 5). |
 | `engine_driver.py` | `EngineDriver`: plays a game with action objects on either engine. |
 | `engine.py` | The turn flow as a `python-statemachine` state machine (readable reference). |
@@ -38,22 +41,22 @@ JoeNet builds computer players for **Joe**, a multiplayer imperfect-information 
 * The two copies of a card are interchangeable under the rules, so actions and melds identify cards by suit and rank only.
 
 ### 3.2 Count Tensors
-Many fields are `4 x 14` count arrays: rows are suits, columns are positions `0 = Ace (low), 1 = Two, …, 12 = King, 13 = Ace (high)`. An Ace is counted in **both** column 0 and column 13, so runs can use it at either end; `GameContext._sync_ace` adds or removes a card while keeping the two columns in step.
+Many fields are `4 x 14` count arrays: rows are suits, columns are positions `0 = Ace (low), 1 = Two, …, 12 = King, 13 = Ace (high)`. An Ace is counted in **both** column 0 and column 13, so runs can use it at either end. `tensors.add_card` / `remove_card` change a count while keeping the two columns in step, and `tensors.faces` lists the cards held (each Ace once).
 
 ### 3.3 State Held by `GameContext`
 | Field | Meaning |
 | :--- | :--- |
-| `deck` | The stock; the top card is the end of the list. |
+| `deck` | The stock; the top card is the end of the list (deals and draws both take from there). |
 | `discard_pile` | Discards; the top card is the end of the list. |
 | `top_discard_available` | Whether the top discard can be taken. False once it has been taken and the card beneath exposed (that card stays buried, `rules.md` Section 4). |
 | `top_discarder_idx` | Who discarded the top card; `None` for the opening upcard. |
 | `players` | `Player` objects (Section 3.4). |
-| `table_sets`, `table_runs` | Count tensors of the cards in sets and in runs on the table. |
-| `runs_on_table` | Each run as a `TableRun(suit, low, high)` record, by end positions. Runs grow only at their ends. |
+| `sets_on_table`, `runs_on_table` | Each meld as a record with its cards and the player who laid it: `TableSet(rank, cards, owner)` and `TableRun(suit, low, high, cards, owner)` (runs by end positions, cards low end first; runs grow only at their ends). |
+| `table_sets`, `table_runs` | Count tensors of the cards in sets and in runs: the running totals of the records. |
 | `dead_cards` | Count tensor of discards that can no longer be taken (everything except an available top card). |
-| `player_discard_counts`, `player_pickup_counts` | Per player, how many times each card was discarded / picked up this round (pickups include May-Is). Capped at 10. |
+| `player_discard_counts`, `player_pickup_counts`, `player_laid_counts` | Per player, how many times each card was discarded, picked up (including May-Is) or laid on the table this round. Public; capped at 10. |
 | `active_player_idx`, `dealer_idx`, `current_round_idx` | Whose turn it is, who dealt, and the round (0-6). |
-| `total_actions` | Turns started this round (the name is historical). `current_circuit` is this divided by the number of players. |
+| `turns_this_round` | Turns started this round. `current_circuit` is this divided by the number of players. |
 | `may_i_target_idx`, `stock_draw_pending` | The May-I offer in progress, and whether the active player still has to draw from the stock. |
 | `last_round_result`, `last_round_hands`, `last_round_down`, `last_round_circuits` | How the last round ended (`'out'`, `'stalemate'` or `'cap'`) and its final hands, kept because the next deal happens immediately. |
 
@@ -61,8 +64,9 @@ Many fields are `4 x 14` count arrays: rows are suits, columns are positions `0 
 Each hand is stored twice and kept in step: `hand_list` (the `Card` objects) and `private_hand` (a count tensor for fast meld searches). A player also has `score`, `is_down` and `may_is_used`.
 
 ### 3.5 `JoeConfig`
-* Penalty points: `points_ace` (20), `points_eight_to_king` (10), `points_two_to_seven` (5).
-* `objective_map`: round index → (sets needed, runs needed), e.g. `0: (2, 0)` for `[3, 3]`.
+* Penalty points: `points_ace` (20), `points_eight_to_king` (10), `points_two_to_seven` (5); `card_penalty(rank)` gives one card's value.
+* `objective_map`: round index → (sets needed, runs needed), e.g. `0: (2, 0)` for `[3, 3]`. `num_rounds` is its length (7).
+* `max_may_is` (3): May-Is per player per round.
 * `max_turns` (100): an engine safety net, not a rule. A round still running after this many circuits is ended and scored normally.
 
 ---
@@ -75,7 +79,7 @@ A meld is a tuple:
 * `('set', rank)`: 3 cards of `rank`. Which suits doesn't matter, because any leftover card of that rank can go straight onto the set.
 
 Melds are minimum size; longer melds are built by placing Key Cards afterwards.
-* `find_all_melds(tensor, sets, runs)` lists every distinct combination meeting an objective; `find_melds` returns the first one. Both use the same search.
+* `melds.find_all_melds(tensor, sets, runs)` lists every distinct combination meeting an objective; `melds.find_melds` returns the first one. Both use the same search, cached by hand.
 * `check_hand_objective(player_idx)`: whether a hand holds the round objective.
 * `go_down(player_idx, melds)` lays the chosen melds, checking they exactly meet the objective with cards in hand (runs are worked out before sets, so a set never takes a card a run needs). It raises `ValueError` and changes nothing otherwise.
 
@@ -86,19 +90,19 @@ Melds are minimum size; longer melds are built by placing Key Cards afterwards.
 * `auto_place_cards` goes down (first valid melds) and places every Key Card, preferring runs. It is used by agents' look-ahead.
 
 ### 4.3 Turn Mechanics
-* **Deal:** 11 cards each and the opening upcard. The first dealer of a game is random (`choose_first_dealer`); the deal then passes clockwise.
+* **Deal:** 11 cards each and the opening upcard, from the top of the stock. The first dealer of a game is random (`choose_first_dealer`); the deal then passes clockwise. A `GameContext(seed=...)` fixes the first dealer and each round's deal, for repeatable and matched games.
 * **Pickup:** `execute_pickup_discard`, or `choose_stock`, which opens the May-I offer **before** the active player draws (`draw_pending_stock_card` gives them the card once the May-I is resolved).
 * **May-I:** the offer goes clockwise from the player after the active player back round to them, skipping the discarder of the target card, players who are down, and players who have used 3 May-Is. A caller takes the discard plus the top stock card (`execute_may_i_call`).
 * **Stock exhaustion:** the stock is rebuilt from the buried discards straight after the draw that empties it.
 * **Discard:** `execute_discard` buries the previous top card unless it was already buried.
 
 ### 4.4 Round End and Scoring
-* A round ends when a player goes out (no cards left), in a **stalemate** (every player down and the table closed: `is_stalemate`, `table_is_closed`), or at the round cap (`round_cap_reached`).
+* A round ends as soon as a player goes out (no cards left, whether by discarding, placing a card or going down with every card), in a **stalemate** (every player down and the table closed: `is_stalemate`, `table_is_closed`), or at the round cap (`round_cap_reached`).
 * `calculate_scores()` adds each player's hand penalty (`hand_penalty`) to their score, or nothing for anyone after a stalemate, records `last_round_result`, and advances `current_round_idx`.
 * The game ends after 7 rounds; the lowest total score wins.
 
 ### 4.5 Other Interfaces
-* `clone()`: a deep copy for agents' look-ahead.
+* `clone()`: a full deep copy (agents use `PlayerView.lookahead()` instead, which hides what they can't see).
 * `get_oracle_truth(player_idx)`: the opponents' actual hands as a `(3, 4, 14)` tensor (next player clockwise first; zeros for the missing third opponent in 3-player games). It exists to measure how accurate an agent's beliefs are; agents must not use it to play.
 
 ---
@@ -111,7 +115,7 @@ Actions are small read-only records that compare by value and print readably (e.
 | `pickup_decision` | Active player | `PickStock()`; `PickDiscard()` when the top discard is available |
 | `may_i_decision` | Player being offered the May-I | `CallMayI()`, `Pass()` |
 | `go_down_decision` | Active player (only reached when the objective is held) | one `GoDown(melds)` per way to meet the objective, plus `Wait()` |
-| `table_play_phase` | Active player (once down) | `Place(suit, rank, destination)` for every Key Card and destination, plus `EndTablePlay()` |
+| `table_play_phase` | Active player (once down) | `Place(suit, rank, destination)` for every Key Card and destination, plus `EndTablePlay()` (the round ends by itself if the last card is placed) |
 | `discard_phase` | Active player | `Discard(suit, rank)` for each card in hand |
 
 * `GameContext.legal_actions(player_idx, state_id)` returns the list for a decision. Each card appears once, however many copies are held.
@@ -132,7 +136,8 @@ processing_pickup
   ├─ already down        → table_play_phase★ ⇄ processing_table_play
   ├─ objective held      → go_down_decision★ → (GoDown) going_down → table_play_phase★
   └─ otherwise / Wait    → discard_phase★
-table_play_phase★ → (EndTablePlay) discard_phase★, or round_end if the hand is empty
+table_play_phase★ → (EndTablePlay) discard_phase★
+Going down or placing a card → round_end at once if the hand is empty
 discard_phase★ → processing_discard → start_turn, or round_end (hand empty / round cap)
 Going down or placing a card → round_end at once on a stalemate
 round_end (scores) → dealing, or game_over after round 7
@@ -155,13 +160,17 @@ engine.advance()
 while (decision := engine.decider()) is not None:
     state_id, player_idx = decision
     legal = ctx.legal_actions(player_idx, state_id)
-    engine.apply(agents[player_idx].select_action(state_id, ctx, player_idx, legal))
+    view = PlayerView(ctx, player_idx)
+    engine.apply(agents[player_idx].select_action(state_id, view, legal))
 ```
 
 ---
 
 ## 7. Agents (`agents.py`)
-Every agent implements `select_action(state_id, ctx, player_idx, legal)` and returns one of `legal`.
+Every agent implements `select_action(state_id, view, legal)` and returns one of `legal`.
+
+* **`PlayerView`** (`player_view.py`) is all an agent sees: its own hand (`view.me`), and public information. That covers opponents' hand sizes, down status, scores and May-Is used (`OpponentInfo`); the table melds and read-only count tensors; the discard pile; pickup, discard and laid counts; and rules queries such as `is_key_card`.
+* **`view.lookahead()`** gives a copy of the game for trying moves. The cards the player can't see (opponents' hands and the stock) are reshuffled among those places, and the copy has its own random generator, so look-ahead can neither read hidden cards nor disturb the real game.
 
 ### 7.1 `RandomAgent`
 Picks a legal action at random.
@@ -175,7 +184,7 @@ Rule-based play meant to resemble a basic human player:
 * **Discard:** the card with the lowest synergy score.
 
 ### 7.3 `ProbabilisticAgent`
-Chooses pickups, May-Is, going down and discards by expected value in penalty points: the chance of completing the objective (from draw probabilities over the turns expected to remain) weighed against the chance an opponent ends the round first. Table play is inherited from `HeuristicAgent`. See [`probabilistic_agent_theory.md`](probabilistic_agent_theory.md).
+Chooses pickups, May-Is, going down and discards by expected value in penalty points. It uses exact draw probabilities over the turns expected to remain, the chance of going out (completing the objective, then shedding deadwood), and each opponent's chance of going out first. Table play is inherited from `HeuristicAgent`. An `objective_first` mode chases the objective before weighing points. See [`probabilistic_agent_theory.md`](probabilistic_agent_theory.md) for the formulas and settings.
 
 ### 7.4 `BayesianAgent` (planned)
 Not implemented yet; the class docstring holds the design. In outline:
@@ -187,7 +196,7 @@ Not implemented yet; the class docstring holds the design. In outline:
 
 ## 8. Evaluation Arena (`evaluate_arena.py`, `run_arena.py`)
 ```
-uv run python run_arena.py --mode {benchmark,probabilistic} --games 100 --players 4
+uv run python run_arena.py --mode {benchmark,probabilistic} --games 100 --players 4 [--seed 1000]
 ```
 Agent 0 (the challenger) plays against `HeuristicAgent`s over full 7-round games, in parallel across CPU cores. Results are from agent 0's point of view:
 
@@ -201,7 +210,7 @@ Agent 0 (the challenger) plays against `HeuristicAgent`s over full 7-round games
 | Strategic Detonations | Rounds another player won straight after agent 0's discard, without discarding themselves, where agent 0 was ahead of the winner when it discarded and lost fewer points than the other losers. |
 | Stalemates / Rounds Hit Turn Cap | Rounds ended by a stalemate or by the round cap. |
 
-`TournamentConfig(log_round_caps=True)` writes the final hands of capped rounds to `round_cap_tracker.log`.
+`TournamentConfig(seed=...)` makes a run repeatable, and `TournamentConfig(log_round_caps=True)` writes the final hands of capped rounds to `round_cap_tracker.log`. `tune_probabilistic.py` sweeps ProbabilisticAgent settings on matched (identically seeded) deals and reports each setting's game-by-game difference from the default and from a `HeuristicAgent`.
 
 ---
 
@@ -211,5 +220,5 @@ Agent 0 (the challenger) plays against `HeuristicAgent`s over full 7-round games
 * **Test-driven changes:** write or update the test that describes the intended behaviour before changing the code.
 * **Engine parity:** the two engines must play identical games (`tests/test_engine_parity.py`, `tests/test_engine_driver.py`).
 * **Behaviour-preserving refactors:** when a change should not alter play, compare fixed-seed full games before and after; they must be identical.
-* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state and melds), `test_joe_engine.py` (individual transitions), `test_agents.py` (agent decisions), `test_evaluate_arena.py` (arena metrics), plus `test_cards.py`, `test_player.py`, `test_config.py`.
+* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
 * **Portability:** keep the engine deterministic for a given random seed, and express new decisions as action types, so the Godot implementation can follow the same specification and reuse the test scenarios.

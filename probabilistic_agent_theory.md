@@ -1,180 +1,115 @@
 # ProbabilisticAgent: Mathematical Architecture
 
-The `ProbabilisticAgent` operates as a pure frequentist mathematician. It evaluates every possible action by simulating future realities and grading them based on a rigorous Expected Value (EV) calculation. It relies entirely on probability formulas and avoids arbitrary heuristics.
+The `ProbabilisticAgent` (in `agents.py`) chooses pickups, May-Is, going down and discards by **expected value (EV) in penalty points**. For each option it evaluates the hand that option would leave and picks the best. Table play (placing Key Cards) uses the `HeuristicAgent`'s rules.
+
+All of its information comes from a `PlayerView`: its own hand plus public information (`player_view.py`).
 
 ---
 
-## 1. The Master Formula (`_evaluate_hand_state`)
+## 1. Ingredients
 
-The Master Equation calculates the literal Expected Value (EV) of any given hand state in terms of penalty points. 
+| Symbol | Meaning |
+| :--- | :--- |
+| $N$ | Number of opponents. |
+| $U$ | Unseen cards: two of every card, minus the table, buried discards, the agent's hand and cards opponents are known to hold. |
+| $H$ | Draws expected to remain this round (Section 2.1). |
+| $p_{win}$ | Chance of completing the round objective (1 once down). |
+| $p_{lose}$ | Chance that an opponent goes out on their next turn. |
+| $p_{out}$ | Chance of going out. |
+| $D$ | Deadwood: cards outside the planned melds that cannot be placed on the table ($D_{pts}$ in points). |
+| $T$ | The penalty value of the whole hand. |
+| $Opp$ | The opponents' expected penalties. |
+| $w$ | `risk_weight` (default 1). |
 
-It evaluates two distinct, independent timelines:
-* **Timeline A (The Avalanche Threat):** The game ends *this exact turn* (1-Turn Horizon). The bot takes its current physical penalty.
-* **Timeline B (The Future Trajectory):** The game continues. The bot relies on its cumulative probability of winning ($P_{win}$) over the remaining horizon to reduce its deadwood.
-
-### The Pairwise Difference EV Calculation
-To prevent the bot from becoming mathematically "greedy" in 4-player games, the EV uses a **Pairwise Difference multiplier**. It multiplies the bot's personal risk by the number of opponents to restore a strict $1:1$ risk/reward ratio.
-
-**Variables:**
-* $N$: Number of opponents (`num_opponents`).
-* $P_{lose}$: The 1-turn sudden death probability (`p_lose`).
-* $P_{win}$: The cumulative probability of completing the round objective (`p_win`).
-* $Pen_{current}$: Total points in hand (or just deadwood if already down).
-* $Pen_{future}$: $(P_{win} \times \text{Deadwood}) + ((1.0 - P_{win}) \times \text{Total Hand Points})$.
-* $OppPen$: The estimated total penalty points currently held by all opponents.
-
-**The Math:**
-$$Risk = N \times ((P_{lose} \times Pen_{current}) + ((1.0 - P_{lose}) \times Pen_{future}))$$
-
-$$Reward = (1.0 - P_{lose}) \times (P_{win} \times OppPen)$$
-
-$$EV = Reward - Risk$$
-
-Because the goal is survival, the bot always seeks the action that yields the **highest EV** (which mathematically translates to the least negative penalty risk).
+### Cards opponents are known to hold
+For each opponent: cards picked up (including May-Is), minus cards they have since discarded, minus cards they have laid on the table (`player_laid_counts`). Cards they hold that were never seen are unknown.
 
 ---
 
-## 2. Subsidiary Math Engines
+## 2. Probability Engines
 
-### The Hypergeometric Engine (`_get_draw_probability`)
-Calculates the cumulative probability of drawing the required pieces of a meld over the remaining turns ($H$). 
+### 2.1 Remaining draws (`_remaining_draws`)
+$$H = \max(\text{min\_horizon},\ \text{expected round length} - \text{circuits played}) + \text{offset}$$
+The expected round length is `expected_horizon_3p` or `expected_horizon_4p` circuits. `min_horizon` stops the estimate collapsing when a round runs longer than average.
 
-**The Math (Binomial Approximation):**
-It uses a Binomial approximation for speed, calculating $P(X \ge k) = 1.0 - P(X < k)$.
-$$p = \frac{\text{Available Copies}}{\text{Unknown Deck Size}}$$
-$$P(X < req) = \sum_{k=0}^{req-1} \left( \binom{H}{k} \cdot p^k \cdot (1-p)^{H-k} \right)$$
-$$P_{draw} = 1.0 - P(X < req)$$
+### 2.2 Drawing copies of one card (`_chance_of_copies`)
+For a set needing $d$ more cards of a rank with $a$ copies unseen, the exact hypergeometric chance that $H$ draws from $U$ include at least $d$ of them:
+$$P = 1 - \sum_{k=0}^{d-1} \frac{\binom{a}{k}\binom{U-a}{H-k}}{\binom{U}{H}}$$
 
-### The Dynamic Greedy Algorithm (`_find_best_seed_allocation`)
-Determines the absolute best $P_{win}$ for a given hand. A "seed" is defined as any single held card (or contiguous block) that contributes to an objective.
+### 2.3 Drawing one of each card (`_chance_of_each`)
+For a run missing cards $1..m$ with $a_1..a_m$ copies unseen, the chance that the same $H$ draws include at least one of each (inclusion–exclusion over the cards that could be missed):
+$$P = \sum_{S \subseteq \{1..m\}} (-1)^{|S|} \frac{\binom{U - \sum_{i \in S} a_i}{H}}{\binom{U}{H}}$$
 
-**The Math:**
-1. Parse all valid seeds from the hand tensor.
-2. Calculate the exact $P_{draw}$ for the missing distance of each seed.
-3. Greedily multiply the highest probabilities together: $P_{win} = \prod P_{best\_seeds}$
-4. **Probabilistic Smoothing:** If requirements are entirely missing (e.g., 0 cards toward a run), it applies the "Miracle Draw" odds for pulling it from scratch over the remaining horizon:
-$$P_{win} = P_{win} \times (P_{draw\_miracle})^{\text{missing\_reqs}}$$
+### 2.4 Completing the objective (`_find_best_seed_allocation`)
+Every partial meld in the hand (a "seed") is scored with 2.2 or 2.3. The best seed is chosen greedily, its cards are set aside, and this repeats until the objective's melds are covered:
+$$p_{win} = \prod_{\text{chosen seeds}} P_{seed} \times 0.01^{\text{melds with no seed}}$$
+(Greedy, so not guaranteed to find the best combination.)
 
-### The Ground-Truth Outs (`_get_available_tensor`)
-Maintains a rigorous tracking of the unknown deck to cure the "Average Card Fallacy."
+### 2.5 Opponent threat (`_calculate_avalanche_threat`)
+Let $k$ be the share of unseen cards that are Key Cards (could be placed on the table).
+* An opponent who is down with $h$ cards goes out next turn if, after drawing, at least $h$ of their $h+1$ cards can be placed (the last one is discarded):
+$$t = (h+1)\,k^h(1-k) + k^{h+1} \qquad (t = 1 \text{ if } h = 0)$$
+* An opponent who isn't down: $t = $ `undown_threat` (default 0.02).
 
-**The Math:**
-The environment strictly plays with a double deck (max 2 copies of any card).
-$$Available = 2 - (Table + Discards + MyHand + KnownOpponentHands)$$
+$$p_{lose} = 1 - \prod_{\text{opponents}} (1 - t), \quad \text{clipped to } [0.01, 0.99]$$
 
-### The Sudden Death Radar (`_calculate_avalanche_threat`)
-Calculates $P_{lose}$, the threat that an opponent ends the round before the bot's next turn. It evaluates two distinct states for each opponent:
-
-**The Math (If Opponent is DOWN):**
-They can use table "sparks" to trigger an avalanche.
-$$P_{spark} = \frac{\text{Physical Table Outs}}{\text{Unknown Deck Size}}$$
-$$P_{hold} = \left( \frac{\text{Opponent Hand Size}}{\text{Unknown Deck Size}} \right)^{\text{Opp Hand Size} - 1}$$
-$$Threat_{down} = P_{spark} \times P_{hold}$$
-
-**The Math (If Opponent is NOT DOWN):**
-They cannot use table sparks. Threat is purely a function of the ticking clock nearing the empirical end of the round.
-$$Threat_{active} = 0.05 \times \left( \frac{\text{Current Circuit}}{\text{Expected Horizon}} \right)$$
-
-$$P_{lose} = 1.0 - \prod (1.0 - Threat_{opp})$$
+### 2.6 Going out
+After completing the objective, every deadwood card needs one more turn to be discarded, and the agent must survive each of those turns:
+$$p_{out} = p_{win} \times (1 - p_{lose})^{D}$$
 
 ---
 
-## 3. Action Decisions (The 1-Ply Stochastic Lookahead)
+## 3. The Expected Value (`_outlook`)
 
-The bot's `select_action` method completely overrides static heuristic rules. It uses the Master Equation to mentally simulate the future exactly one step ahead for every available move.
+Each opponent is treated as a separate pairwise comparison, so the agent's own penalty counts once per opponent:
 
-### The Discard Decision
-The bot creates a hypothetical tensor for every legally discardable card in its hand, removes it, and calculates the resulting EV.
-* **Logic:** Select card where $EV_{hypothetical}$ is maximized.
+$$\text{Penalty}_{now} = \begin{cases} D_{pts} & \text{if down} \\ T & \text{otherwise} \end{cases}$$
+$$\text{Penalty}_{later} = (p_{win} - p_{out})\,D_{pts} + (1 - p_{win})\,T$$
+$$\text{Risk} = w \cdot N \cdot \big(p_{lose}\,\text{Penalty}_{now} + (1 - p_{lose})\,\text{Penalty}_{later}\big)$$
+$$\text{Reward} = (1 - p_{lose})\; p_{out}\; Opp$$
+$$EV = \text{Reward} - \text{Risk}$$
 
-### The Pickup Decision (Face-Up vs. Stock)
-The bot simulates picking up the face-up discard, and then simulates its *best possible discard* from that new hand. It compares this against rolling the dice on a blind stock draw.
-* **Math:** $EV_{stock} = EV_{baseline} - (\text{Average Stock Point Value} \times P_{lose})$
-* **Logic:** `IF (best_post_discard_ev > EV_stock)` $\rightarrow$ Pickup Face-Up Card.
-
-### The May-I Decision (Time-Dilated EV)
-The bot treats a May-I as an **"Extra Turn."** It evaluates picking up the discard while artificially expanding its search space, naturally spiking the $P_{win}$ reward. 
-* **Math:** Calculate $EV_{pickup}$ using $Horizon\_Offset = +1$.
-* **Math:** Calculate the pure sudden-death cost of the blind penalty card: $Cost = \text{Average Stock Point Value} \times P_{lose}$
-* **Logic:** `IF (EV_{pickup} - Cost > EV_{baseline})` $\rightarrow$ Take the May-I.
-
-### The Go Down Decision (Tactical Sandbagging)
-The bot simulates two futures: Waiting vs. Physically putting melds on the table. If it puts cards on the table, its deadwood drops to zero, but it creates "sparks" that allow opponents to legally play their own cards, causing the opponent `Avalanche Threat` ($P_{lose}$) to spike. 
-* **Logic:** `IF (EV_{waiting} > EV_{going\_down})` $\rightarrow$ Keep melds hidden in hand.
-
-# BayesianAgent: Mathematical Architecture
-
-The `BayesianAgent` is an advanced player-profiling engine that evolves the foundational Expected Value (EV) math of the `ProbabilisticAgent`. 
-
-While the baseline probabilistic engine relies on uniform hypergeometric distribution (assuming all unknown cards are equally likely to be in the deck), the `BayesianAgent` uses **Bayesian Inference** and an **Observation Tensor** to build a dynamic probability heatmap of the opponents' hidden hands.
+$Opp$ adds, for each opponent, the value of cards they are known to hold plus their other cards at the average value of an unseen card.
 
 ---
 
-## 1. The Core Paradigm Shift: Curing the Average Card Fallacy
+## 4. Decisions (`select_action`)
 
-In standard frequentist math, if there are 50 unknown cards and 2 copies of the $8\heartsuit$, the probability of drawing the $8\heartsuit$ from the deck is $2/50$ ($4\%$). 
+* **Discard:** the card whose removal leaves the highest EV.
+* **Pickup:** simulate taking the discard and then making the best discard; take it if that EV beats the current hand by at least 1 point.
+* **May-I:** the hand with the discard is evaluated with one extra draw (offset +1). The blind penalty card costs its average value unless the agent goes out:
+$$\text{Cost} = w \cdot N \cdot \text{avg unseen card value} \cdot (1 - p_{out})$$
+Call if $EV_{with\ card} - \text{Cost} > EV_{now}$.
+* **Go down:** compare the EV of waiting with the EV after going down and placing every Key Card (evaluated on a look-ahead copy of the game, which also counts the new Key Cards this gives opponents). Melds are chosen as by the `HeuristicAgent` (least deadwood).
 
-The `BayesianAgent` recognizes that a game of Joe is not truly random. Opponents are heuristic actors. If an opponent picks up the $7\heartsuit$ from the discard pile, the deck is no longer uniform. The probability that the opponent is hoarding the $8\heartsuit$ skyrockets, meaning the probability that the $8\heartsuit$ is sitting in the Stock Pile plummets.
+### Objective-first mode
+With `objective_first=True`, until the agent holds the objective it ignores points and opponents:
+* **Discard:** keep the best $p_{win}$ (ties: discard the highest-value card).
+* **Pickup / May-I:** take the card if it multiplies $p_{win}$ by more than `pickup_ratio` / `may_i_ratio`.
 
-The `BayesianAgent` cures the "Average Card Fallacy" by evaluating the deck as a **filtered subset**, not a random subset.
-
----
-
-## 2. The Observation Tensor (The "Scent" Map)
-
-Instead of just tracking what cards have been explicitly revealed, the bot maintains a persistent, per-opponent Observation Tensor (`shape: 4, 14`). This tensor stores the probability ($0.0$ to $1.0$) that an opponent is actively holding or seeking a specific card.
-
-### The Propagation Math (Spreading the Scent)
-When an opponent picks up a face-up card (e.g., $7\heartsuit$), the bot does not just register the $7\heartsuit$. It uses a **Radial Basis Function (RBF)** to propagate "scent" to mathematically adjacent cards.
-
-* **Run Synergy (Same Suit, Adjacent Ranks):**
-  $$P_{scent}(Rank \pm 1) = \alpha \cdot \text{Base Scent}$$
-  $$P_{scent}(Rank \pm 2) = \beta \cdot \text{Base Scent}$$
-* **Set Synergy (Same Rank, Different Suits):**
-  $$P_{scent}(Other Suits, Same Rank) = \gamma \cdot \text{Base Scent}$$
-
-*(Where $\alpha, \beta, \gamma$ are decay weights based on distance and the round's objective).*
-
-### Bayesian Update Rule (Double-Deck Reality)
-When new evidence ($E$) is observed (a discard or a pickup), the bot updates its belief that an opponent is building a specific meld Hypothesis ($H$).
-$$P(H | E) = \frac{P(E | H) \cdot P(H)}{P(E)}$$
-
-Because the game uses a double deck, a discard is "noisy evidence." If an opponent discards the $9\spadesuit$, it is highly likely they are not building Spades. However, there is a small chance they *are* building Spades and simply discarding a toxic duplicate. 
-
-Therefore, $P(E | H_{SpadesRun})$ does not drop to $0.0$; it drops to the probability of drawing a duplicate ($\approx 0.05$). The bot mathematically heavily discounts the Spades run hypothesis, but retains a residual "Ghost Scent" to prevent being completely blindsided by a duplicate-venting opponent. 
-
-Crucially, the scent for the *specific discarded card* ($9\spadesuit$) is zeroed out entirely, as the opponent mathematically cannot need it anymore.
+Once it holds the objective (or is down) it uses the EV logic above.
 
 ---
 
-## 3. The Heatmap Engine (Overriding `_get_available_tensor`)
+## 5. Settings
 
-The `BayesianAgent` intercepts the standard `_get_available_tensor` function. Instead of returning physical integer counts (e.g., "There are 2 copies left"), it returns a **Weighted Probability Matrix**.
+| Setting | Default | Meaning |
+| :--- | :--- | :--- |
+| `expected_horizon_3p`, `expected_horizon_4p` | 14.5, 10.9 | Expected round length in circuits. |
+| `min_horizon` | 3 | Fewest draws ever assumed to remain. |
+| `risk_weight` | 1.0 | Caution: weight on the agent's own penalty. |
+| `undown_threat` | 0.02 | Per-turn threat from an opponent who isn't down. |
+| `objective_first`, `pickup_ratio`, `may_i_ratio` | off, 1.1, 1.5 | Objective-first mode. |
 
-**The Math:**
-$$P_{deck\_location} = 1.0 - \sum_{i=1}^{N_{opps}} P_{scent}(Opponent_i, Card)$$
-
-$$Available_{Bayesian} = Available_{Physical} \times P_{deck\_location}$$
-
-**Example:**
-There are physically 2 copies of the $J\clubsuit$ unplayed. 
-However, Opponent 1's scent map shows a $0.85$ probability they are holding them.
-$$Available_{Bayesian} = 2 \times (1.0 - 0.85) = 0.30$$
-
-When the Dynamic Greedy Algorithm (`_find_best_seed_allocation`) asks for the probability of completing a $J$ Set, the math engine evaluates it as if there are only **$0.30$ copies** left in the deck, not $2$.
+`tune_probabilistic.py` sweeps these settings on matched deals against `HeuristicAgent`s.
 
 ---
 
-## 4. Strategic Alterations to the Master Equation
+# BayesianAgent (planned)
 
-By feeding this Bayesian Heatmap down into the established EV Math, the bot gains two massive behavioral upgrades against the 4-Player Swarm without altering a single line of the `select_action` logic.
+The `BayesianAgent` will extend the `ProbabilisticAgent` by replacing "unseen cards are spread evenly" with beliefs about where each card is. The design is in its class docstring (`agents.py`); in outline:
 
-### 1. Identifying "Toxic Seeds" (Defensive Pivot)
-In the 1-Ply Lookahead, if the bot holds a $4\diamondsuit$ and $5\diamondsuit$, the baseline bot would aggressively chase the $6\diamondsuit$. 
-The `BayesianAgent` checks the heatmap, sees an opponent is actively radiating scent around the $6\diamondsuit$, and calculates the true $P_{draw}$ as $< 1\%$. The $4\diamondsuit$ and $5\diamondsuit$ instantly become mathematically worthless ("Toxic Seeds"). The EV calculation drops, and the bot immediately discards them to avoid deadwood, seamlessly pivoting to a safer meld.
-
-### 2. Starving the Swarm (Predatory Discarding)
-When calculating the EV of its discard options, the bot evaluates the resulting $P_{lose}$ (Avalanche Threat). 
-Because the Rummy deck is now mapped as a probability field, the bot knows exactly which cards the opponents need. 
-$$Threat_{discard} = \sum_{i=1}^{N_{opps}} P_{scent}(Opp_i, Discard\_Card)$$
-If the bot considers discarding a card with a massive scent weight, the simulated $P_{lose}$ spikes artificially high. The Master Equation's Pairwise Multiplier reacts violently to this risk, mathematically forcing the bot to **hoard the spark in its own hand**, intentionally starving the opponents of their required connections and dragging the game out into a longer horizon where the bot's EV logic can reliably dominate.
+* **Belief tensor:** suits × ranks × (players + stock + discard pile + table). Each cell is the expected number of copies of a card in that place. Each card's copies sum to 2, and each place's cards sum to its known card count.
+* **Updates:** an opponent's pickup raises the chance of related cards in their hand, through per-objective likelihood matrices (52 × 52); their discards lower it. Every update is followed by rebalancing so both sums still hold. The matrices are to be tuned by optimisation.
+* **Use:** the same EV engine, reading draw chances from the stock layer and threats from each opponent's layer. It adds defensive discards and Key Card placements that avoid unlocking opponents, or deliberately unlock one to make another bust.
+* **First step:** a counting-only `BeliefState` with no likelihood step: unseen cards spread evenly, using only what has been observed. It fixes the remaining bookkeeping (top discard, stock rebuilds) and gives a baseline that shows exactly what the Bayesian updates add.
