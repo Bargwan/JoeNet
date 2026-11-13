@@ -24,6 +24,7 @@ from actions import (
     Place,
     Wait,
 )
+from cards import Card, Rank, Suit
 
 
 class Agent:
@@ -403,12 +404,86 @@ class ProbabilisticAgent(HeuristicAgent):
     the chance of completing the objective from draw probabilities over the
     remaining turns, weighed against the chance an opponent ends the round first.
     Table play is left to HeuristicAgent. See probabilistic_agent_theory.md.
+
+    With objective_first=True it instead chases the objective single-mindedly
+    until it holds it: pickups, May-Is and discards maximise the chance of
+    completing the objective, ignoring points and opponents. Once it holds the
+    objective (or is down) it uses the expected-value logic as normal.
     """
 
-    def __init__(self, random_seed=None, expected_horizon_3p=14.5, expected_horizon_4p=10.9):
+    def __init__(self, random_seed=None, expected_horizon_3p=14.5, expected_horizon_4p=10.9,
+                 risk_weight=1.0, objective_first=False, pickup_ratio=1.1, may_i_ratio=1.5):
+        """
+        expected_horizon_3p / _4p: circuits a round is expected to last, used to
+        estimate how many draws remain. risk_weight scales the agent's own penalty
+        risk in the expected-value formula (higher = more cautious).
+        objective_first: chase the objective before weighing points (see above).
+        pickup_ratio / may_i_ratio (objective_first only): take the discard, or call
+        a May-I, when it multiplies the chance of completing the objective by more
+        than this.
+        """
         super().__init__(random_seed)
         self.expected_horizon_3p = expected_horizon_3p
         self.expected_horizon_4p = expected_horizon_4p
+        self.risk_weight = risk_weight
+        self.objective_first = objective_first
+        self.pickup_ratio = pickup_ratio
+        self.may_i_ratio = may_i_ratio
+
+    # ==========================================
+    # OBJECTIVE-FIRST MODE
+    # ==========================================
+
+    def _objective_chance(self, hand_tensor, ctx, player_idx):
+        """Chance of completing the round objective from this hand (p_win)."""
+        req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
+        p_win, _ = self._find_best_seed_allocation(hand_tensor, req_sets, req_runs, ctx,
+                                                   player_idx)
+        return p_win
+
+    def _best_discard_for_objective(self, hand_tensor, ctx, player_idx):
+        """
+        (chance, card) for the discard that keeps the best chance of completing
+        the objective; among equal chances, the highest-value card.
+        """
+        best = None
+        for suit in range(4):
+            for rank in range(13):
+                if hand_tensor[suit, rank] == 0:
+                    continue
+                remaining = hand_tensor.copy()
+                ctx._sync_ace(remaining, suit, rank, increment=False)
+                card = Card(Suit(suit), Rank(rank))
+                key = (self._objective_chance(remaining, ctx, player_idx),
+                       self._get_deadwood_value(card, ctx))
+                if best is None or key > best[0]:
+                    best = (key, card)
+        return best[0][0], best[1]
+
+    def _chase_objective(self, state_id, ctx, player_idx, legal):
+        """Pickup, May-I and discard decisions while the objective isn't held yet."""
+        hand_tensor = ctx.players[player_idx].private_hand
+
+        if state_id == 'discard_phase':
+            _, card = self._best_discard_for_objective(hand_tensor, ctx, player_idx)
+            return Discard(card.suit, card.rank)
+
+        discard_top = ctx.discard_pile[-1]
+        with_discard = hand_tensor.copy()
+        ctx._sync_ace(with_discard, int(discard_top.suit), int(discard_top.rank), increment=True)
+        baseline = self._objective_chance(hand_tensor, ctx, player_idx)
+
+        if state_id == 'pickup_decision':
+            if PickDiscard() in legal:
+                after, _ = self._best_discard_for_objective(with_discard, ctx, player_idx)
+                if after > baseline * self.pickup_ratio:
+                    return PickDiscard()
+            return PickStock()
+
+        # May-I: the discard (and a penalty card) join the hand with no discard
+        if self._objective_chance(with_discard, ctx, player_idx) > baseline * self.may_i_ratio:
+            return CallMayI()
+        return Pass()
 
     def _get_penalty_weights(self, ctx):
         """
@@ -576,9 +651,10 @@ class ProbabilisticAgent(HeuristicAgent):
         future_blended_penalty = (p_win * deadwood_points) + (
                     (1.0 - p_win) * total_hand_points)
 
-        # Our penalty is weighed against each opponent separately, so it counts once per opponent
-        expected_penalty_risk = num_opponents * ((p_lose * current_physical_penalty) + (
-                    (1.0 - p_lose) * future_blended_penalty))
+        # Our penalty is weighed against each opponent separately, so it counts once per
+        # opponent; risk_weight then makes the agent more (> 1) or less (< 1) cautious.
+        expected_penalty_risk = self.risk_weight * num_opponents * (
+            (p_lose * current_physical_penalty) + ((1.0 - p_lose) * future_blended_penalty))
 
         # Reward remains the sum of the opponents' penalties
         expected_reward = (1.0 - p_lose) * (p_win * opponents_expected_penalty)
@@ -825,6 +901,12 @@ class ProbabilisticAgent(HeuristicAgent):
         player = ctx.players[player_idx]
         hand_tensor = player.private_hand
         discard_top = ctx.discard_pile[-1] if ctx.discard_pile else None
+
+        chasing = state_id == 'discard_phase' or (
+            state_id in ('pickup_decision', 'may_i_decision') and discard_top is not None)
+        if (self.objective_first and chasing and not player.is_down
+                and not ctx.check_hand_objective(player_idx)):
+            return self._chase_objective(state_id, ctx, player_idx, legal)
 
         # ==========================================
         # 1. PREDATORY DISCARD (1-Ply Lookahead)

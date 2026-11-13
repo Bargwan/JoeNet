@@ -467,7 +467,6 @@ class TestJoeEngine(unittest.TestCase):
         adjacencies and the King-Ace wrap-around.
         """
         from cards import Rank, Suit
-
         from game_context import TableRun
 
         # 1. Setup Table: A run of 2-3-4-5 of Spades

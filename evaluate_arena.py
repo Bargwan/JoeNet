@@ -50,9 +50,10 @@ def _log_round_cap_hands(ctx):
 # MULTIPROCESSING WORKER
 # Must be at module level so multiprocessing can pickle it.
 # =========================================================================
-def _worker_simulate_single_game(config):
+def _worker_simulate_single_game(config, seed=None):
     """
-    Plays one full game and returns agent 0's raw results:
+    Plays one full game (reproducibly, if `seed` is given: see GameContext) and
+    returns agent 0's raw results:
     - tournament_wins: 1 if agent 0 finished with the lowest score (ties count).
     - round_wins: rounds agent 0 won by going out.
     - point_differentials: agent 0's final score minus the opponents' average.
@@ -76,7 +77,7 @@ def _worker_simulate_single_game(config):
 
     num_players = len(config.agents)
 
-    ctx = GameContext(num_players=num_players)
+    ctx = GameContext(num_players=num_players, seed=seed)
     engine = JoeEngine(ctx)
     engine.advance()
 
@@ -158,6 +159,7 @@ def _worker_simulate_single_game(config):
         'round_caps': round_caps,
         'round_turns': round_turns,
         'round_circuits': round_circuits,
+        'seed': seed,
     }
 
 

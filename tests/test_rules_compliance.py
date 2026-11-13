@@ -15,10 +15,10 @@ import random
 
 import pytest
 
+from actions import CallMayI, Destination, Discard, GoDown, Pass, PickStock, Place, Wait
 from cards import Card, Rank, Suit
 from engine import JoeEngine as SlowEngine
 from fast_engine import JoeEngine as FastEngine
-from actions import CallMayI, Destination, Discard, GoDown, Pass, PickStock, Place, Wait
 from game_context import GameContext, TableRun
 from tests.test_utils import verify_mass_integrity
 

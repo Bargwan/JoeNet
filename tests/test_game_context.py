@@ -497,3 +497,42 @@ class TestOracleTruth(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class TestSeededGames(unittest.TestCase):
+    """A seed fixes the first dealer and every round's deal (for matched comparisons)."""
+
+    @staticmethod
+    def dealt_ids(ctx):
+        return [sorted(c.id for c in p.hand_list) for p in ctx.players] + [
+            [c.id for c in ctx.discard_pile]]
+
+    def test_same_seed_gives_the_same_deal_and_dealer(self):
+        a, b = GameContext(seed=7), GameContext(seed=7)
+        a.choose_first_dealer(), b.choose_first_dealer()
+        a.execute_deal(), b.execute_deal()
+        self.assertEqual(a.dealer_idx, b.dealer_idx)
+        self.assertEqual(self.dealt_ids(a), self.dealt_ids(b))
+
+    def test_different_seeds_give_different_deals(self):
+        a, b = GameContext(seed=7), GameContext(seed=8)
+        a.execute_deal(), b.execute_deal()
+        self.assertNotEqual(self.dealt_ids(a), self.dealt_ids(b))
+
+    def test_later_deals_match_even_when_play_differs(self):
+        """Round 2's deal is the same whoever played round 1, and however it went."""
+        from agents import HeuristicAgent, RandomAgent
+        from fast_engine import JoeEngine
+
+        def round_two_deal(first_agent):
+            ctx = GameContext(num_players=4, seed=11)
+            engine = JoeEngine(ctx)
+            agents = [first_agent] + [HeuristicAgent(random_seed=i) for i in range(1, 4)]
+            engine.advance()
+            while ctx.current_round_idx == 0:
+                state, idx = engine.decider()
+                engine.apply(agents[idx].select_action(state, ctx, idx,
+                                                       ctx.legal_actions(idx, state)))
+            return self.dealt_ids(ctx)
+
+        self.assertEqual(round_two_deal(HeuristicAgent(random_seed=0)),
+                         round_two_deal(RandomAgent(random_seed=0)))

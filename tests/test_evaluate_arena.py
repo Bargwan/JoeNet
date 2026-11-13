@@ -1,10 +1,10 @@
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from agents import RandomAgent, HeuristicAgent
-from game_context import GameContext
+from agents import HeuristicAgent, RandomAgent
 from evaluate_arena import TournamentConfig, TournamentRunner
 from fast_engine import JoeEngine
+from game_context import GameContext
 
 
 class TestEvaluationArena(unittest.TestCase):
@@ -134,6 +134,18 @@ class TestEvaluationArena(unittest.TestCase):
                           side_effect=GameContext.calculate_scores) as scorer:
             _worker_simulate_single_game(config)
         self.assertEqual(scorer.call_count, 7)
+
+
+    def test_a_seeded_game_is_reproducible(self):
+        from evaluate_arena import _worker_simulate_single_game
+
+        def play():
+            agents = [HeuristicAgent(random_seed=i) for i in range(3)]
+            result = _worker_simulate_single_game(
+                TournamentConfig(name="Seeded", agents=agents, num_games=1), seed=5)
+            return result
+
+        self.assertEqual(play(), play())
 
 
 if __name__ == '__main__':

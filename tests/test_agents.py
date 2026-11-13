@@ -351,5 +351,69 @@ class TestHeuristicGoDownChoice(unittest.TestCase):
         self.assertGreater(len(chosen), 1)
 
 
+class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
+    """ProbabilisticAgent(objective_first=True) chases the objective until it holds it."""
+
+    @staticmethod
+    def ctx_with_hand(cards, discard_top=None):
+        ctx = GameContext(num_players=4)
+        ctx.current_round_idx = 0  # [3, 3]
+        player = ctx.players[0]
+        player.hand_list.clear()
+        player.private_hand.fill(0)
+        player.receive_cards(cards)
+        if discard_top is not None:
+            ctx.discard_pile.append(discard_top)
+        return ctx
+
+    # A set of 7s, a single 9, and two cards that help nothing: the Ace of Clubs and King of Diamonds
+    SEVENS = [Card(Suit.SPADES, Rank.SEVEN), Card(Suit.HEARTS, Rank.SEVEN),
+              Card(Suit.DIAMONDS, Rank.SEVEN)]
+    HAND = SEVENS + [Card(Suit.SPADES, Rank.NINE), Card(Suit.CLUBS, Rank.ACE),
+                     Card(Suit.DIAMONDS, Rank.KING)]
+
+    @staticmethod
+    def agent(**kwargs):
+        from agents import ProbabilisticAgent
+        return ProbabilisticAgent(random_seed=0, objective_first=True, **kwargs)
+
+    def test_discards_the_highest_value_card_that_does_not_help(self):
+        ctx = self.ctx_with_hand(self.HAND)
+        action = self.agent().select_action('discard_phase', ctx, 0,
+                                            ctx.legal_actions(0, 'discard_phase'))
+        self.assertEqual(action, Discard(Suit.CLUBS, Rank.ACE))
+
+    def test_picks_up_a_card_that_builds_towards_the_objective(self):
+        ctx = self.ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
+        action = self.agent().select_action('pickup_decision', ctx, 0,
+                                            [PickStock(), PickDiscard()])
+        self.assertEqual(action, PickDiscard())
+
+    def test_draws_from_the_stock_when_the_discard_does_not_help(self):
+        ctx = self.ctx_with_hand(self.HAND, discard_top=Card(Suit.CLUBS, Rank.TWO))
+        action = self.agent().select_action('pickup_decision', ctx, 0,
+                                            [PickStock(), PickDiscard()])
+        self.assertEqual(action, PickStock())
+
+    def test_may_i_threshold_controls_calling(self):
+        ctx = self.ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
+        legal = [CallMayI(), Pass()]
+        self.assertEqual(self.agent(may_i_ratio=1.0).select_action('may_i_decision', ctx, 0,
+                                                                   legal), CallMayI())
+        self.assertEqual(self.agent(may_i_ratio=1e9).select_action('may_i_decision', ctx, 0,
+                                                                   legal), Pass())
+
+    def test_uses_the_expected_value_logic_once_the_objective_is_held(self):
+        from agents import ProbabilisticAgent
+        nines = [Card(Suit.SPADES, Rank.NINE), Card(Suit.HEARTS, Rank.NINE),
+                 Card(Suit.CLUBS, Rank.NINE)]
+        ctx = self.ctx_with_hand(self.SEVENS + nines + [Card(Suit.CLUBS, Rank.ACE),
+                                                        Card(Suit.DIAMONDS, Rank.TWO)])
+        legal = ctx.legal_actions(0, 'discard_phase')
+        self.assertEqual(self.agent().select_action('discard_phase', ctx, 0, legal),
+                         ProbabilisticAgent(random_seed=0).select_action('discard_phase', ctx, 0,
+                                                                         legal))
+
+
 if __name__ == '__main__':
     unittest.main()

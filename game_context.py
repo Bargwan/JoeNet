@@ -56,9 +56,17 @@ class GameContext:
     12 = King, 13 = Ace (high). An Ace is counted in both column 0 and column 13.
     """
 
-    def __init__(self, num_players=4, config=None):
+    def __init__(self, num_players=4, config=None, seed=None):
+        """
+        `seed` makes the game reproducible: it fixes the first dealer and each
+        round's deal (each round seeded on its own, so deals stay the same even
+        when different play leads to different stock rebuilds). With no seed,
+        Python's global random generator is used.
+        """
         self.num_players = num_players
         self.config = config if config is not None else JoeConfig()
+        self.seed = seed
+        self.rng = random.Random(seed) if seed is not None else random
         self.deck = create_double_deck()  # Returns 104 cards
         self.discard_pile = []
 
@@ -135,7 +143,10 @@ class GameContext:
             # Note: player.score is intentionally preserved across rounds!
 
         # 1. Shuffle
-        random.shuffle(self.deck)
+        if self.seed is not None:
+            random.Random(self.seed * 1000 + self.current_round_idx).shuffle(self.deck)
+        else:
+            random.shuffle(self.deck)
 
         # 2. Deal 11 cards to each player
         for _ in range(11):
@@ -159,7 +170,7 @@ class GameContext:
 
     def choose_first_dealer(self):
         """The first dealer of a game is chosen at random (rules.md Section 2)."""
-        self.dealer_idx = random.randrange(self.num_players)
+        self.dealer_idx = self.rng.randrange(self.num_players)
         self.active_player_idx = self.dealer_idx
 
     def rotate_dealer(self):
@@ -235,7 +246,7 @@ class GameContext:
         top_card = self.discard_pile.pop()
         self.deck = self.discard_pile
         self.discard_pile = [top_card]
-        random.shuffle(self.deck)
+        self.rng.shuffle(self.deck)
         self.dead_cards.fill(0)
         if not self.top_discard_available:
             # An exposed card stays buried until it is covered again.
@@ -615,6 +626,7 @@ class GameContext:
         """
         # Create a new instance passing the shared immutable config
         new_ctx = GameContext(num_players=self.num_players, config=self.config)
+        new_ctx.seed, new_ctx.rng = self.seed, self.rng
 
         # Copy Lists
         new_ctx.deck = list(self.deck)

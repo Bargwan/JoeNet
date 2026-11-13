@@ -1,13 +1,12 @@
 import unittest
 
 from actions import CallMayI, PickStock
-
-from game_context import GameContext
 from config import JoeConfig
+from engine import JoeEngine as SlowEngine
 
 # Import both engines to prove they behave identically
 from fast_engine import JoeEngine as FastEngine
-from engine import JoeEngine as SlowEngine
+from game_context import GameContext
 
 
 class TestEngineParityAndBugs(unittest.TestCase):
