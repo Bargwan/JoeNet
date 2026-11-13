@@ -174,7 +174,7 @@ class JoeEngine(EngineDriver):
             self.on_enter_start_turn()
 
     def resolve_round_end(self):
-        if self.ctx.current_round_idx >= 7:
+        if self.ctx.current_round_idx >= self.ctx.config.num_rounds:
             self.current_state = self.game_over
         else:
             self.current_state = self.dealing
@@ -193,9 +193,9 @@ class JoeEngine(EngineDriver):
 
     def on_enter_start_turn(self):
         self.ctx.rotate_player()
-        self.ctx.advance_action_counter()
+        self.ctx.count_turn()
         logger.debug(
-            f"--- START TURN: Player {self.ctx.active_player_idx} (Circuit {self.ctx.current_circuit}, Turn {self.ctx.total_actions}) ---")
+            f"--- START TURN: Player {self.ctx.active_player_idx} (Circuit {self.ctx.current_circuit}, Turn {self.ctx.turns_this_round}) ---")
 
     def before_resolve_pickup(self, action):
         if isinstance(action, PickDiscard):

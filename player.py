@@ -45,7 +45,7 @@ class Player:
         if card.rank == Rank.ACE:
             self.private_hand[suit_idx, 13] += 1
 
-    def discard(self, suit, rank):
+    def remove_card(self, suit, rank):
         """
         Removes one card of this suit and rank from the hand (any copy) and
         returns it. Used for every card leaving the hand: discards, going down

@@ -16,6 +16,7 @@ from agents import HeuristicAgent, RandomAgent
 from cards import Card, Rank, Suit
 from config import JoeConfig
 from game_context import GameContext
+from tests.test_utils import ctx_with_hand
 
 
 class TestBaselineAgents(unittest.TestCase):
@@ -133,7 +134,7 @@ class TestBaselineAgents(unittest.TestCase):
 
         # 12 actions / 4 players = Circuit 3 (True early game)
         # Pressure = 3 / 8.0 = 0.375. max(0.5, 0.375) == 0.5.
-        ctx.total_actions = 12
+        ctx.turns_this_round = 12
 
         prob = agent._calculate_go_down_probability(ctx, 0)
 
@@ -153,7 +154,7 @@ class TestBaselineAgents(unittest.TestCase):
 
         # 2. Set to 32 actions -> Circuit 8.
         # Pressure = 8 / 10.0 = 0.8
-        ctx.total_actions = 32
+        ctx.turns_this_round = 32
 
         prob = agent._calculate_go_down_probability(ctx, 0)
 
@@ -166,7 +167,7 @@ class TestBaselineAgents(unittest.TestCase):
         ctx = GameContext(num_players=4)
 
         # 20 actions / 4 players = Circuit 5 (Safe on circuits)
-        ctx.total_actions = 20
+        ctx.turns_this_round = 20
 
         # MOCK THREAT: Op1 is down and only has 2 cards left!
         # Math: 1.0 - (2 cards * 0.1) = 0.8 threat level
@@ -310,15 +311,6 @@ class TestHeuristicTablePlay(unittest.TestCase):
 class TestHeuristicGoDownChoice(unittest.TestCase):
     """HeuristicAgent goes down with the melds that leave the least deadwood."""
 
-    def ctx_with_hand(self, cards):
-        ctx = GameContext(num_players=4)
-        ctx.current_round_idx = 0  # [3, 3]
-        player = ctx.players[0]
-        player.hand_list.clear()
-        player.private_hand.fill(0)
-        player.receive_cards(cards)
-        return ctx
-
     @staticmethod
     def choose(ctx, seed=0):
         """The GoDown the HeuristicAgent picks from player 0's options."""
@@ -331,40 +323,28 @@ class TestHeuristicGoDownChoice(unittest.TestCase):
 
     def test_keeps_the_lowest_value_cards_in_hand(self):
         # Laying 9s and Kings leaves three 7s (15 points), the lowest possible.
-        ctx = self.ctx_with_hand(self.three(Rank.SEVEN) + self.three(Rank.NINE)
-                                 + self.three(Rank.KING))
+        ctx = ctx_with_hand(self.three(Rank.SEVEN) + self.three(Rank.NINE)
+                            + self.three(Rank.KING))
         melds = self.choose(ctx)
         self.assertEqual(melds, GoDown((('set', Rank.NINE), ('set', Rank.KING))))
 
     def test_counts_cards_it_can_place_straight_afterwards(self):
         # A fourth 7 makes laying the 7s better: the extra 7 goes onto the set.
-        ctx = self.ctx_with_hand(self.three(Rank.SEVEN) + [Card(Suit.CLUBS, Rank.SEVEN)]
-                                 + self.three(Rank.NINE) + self.three(Rank.TWO))
+        ctx = ctx_with_hand(self.three(Rank.SEVEN) + [Card(Suit.CLUBS, Rank.SEVEN)]
+                            + self.three(Rank.NINE) + self.three(Rank.TWO))
         melds = self.choose(ctx)
         self.assertEqual(melds, GoDown((('set', Rank.SEVEN), ('set', Rank.NINE))))
 
     def test_breaks_ties_at_random(self):
         # 9s, 10s and Jacks are all worth 10 points: every option leaves 30 points.
-        ctx = self.ctx_with_hand(self.three(Rank.NINE) + self.three(Rank.TEN)
-                                 + self.three(Rank.JACK))
+        ctx = ctx_with_hand(self.three(Rank.NINE) + self.three(Rank.TEN)
+                            + self.three(Rank.JACK))
         chosen = {self.choose(ctx, seed) for seed in range(20)}
         self.assertGreater(len(chosen), 1)
 
 
 class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
     """ProbabilisticAgent(objective_first=True) chases the objective until it holds it."""
-
-    @staticmethod
-    def ctx_with_hand(cards, discard_top=None):
-        ctx = GameContext(num_players=4)
-        ctx.current_round_idx = 0  # [3, 3]
-        player = ctx.players[0]
-        player.hand_list.clear()
-        player.private_hand.fill(0)
-        player.receive_cards(cards)
-        if discard_top is not None:
-            ctx.discard_pile.append(discard_top)
-        return ctx
 
     # A set of 7s, a single 9, and two cards that help nothing: the Ace of Clubs and King of Diamonds
     SEVENS = [Card(Suit.SPADES, Rank.SEVEN), Card(Suit.HEARTS, Rank.SEVEN),
@@ -378,25 +358,25 @@ class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
         return ProbabilisticAgent(random_seed=0, objective_first=True, **kwargs)
 
     def test_discards_the_highest_value_card_that_does_not_help(self):
-        ctx = self.ctx_with_hand(self.HAND)
+        ctx = ctx_with_hand(self.HAND)
         action = self.agent().select_action('discard_phase', ctx, 0,
                                             ctx.legal_actions(0, 'discard_phase'))
         self.assertEqual(action, Discard(Suit.CLUBS, Rank.ACE))
 
     def test_picks_up_a_card_that_builds_towards_the_objective(self):
-        ctx = self.ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
+        ctx = ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
         action = self.agent().select_action('pickup_decision', ctx, 0,
                                             [PickStock(), PickDiscard()])
         self.assertEqual(action, PickDiscard())
 
     def test_draws_from_the_stock_when_the_discard_does_not_help(self):
-        ctx = self.ctx_with_hand(self.HAND, discard_top=Card(Suit.CLUBS, Rank.TWO))
+        ctx = ctx_with_hand(self.HAND, discard_top=Card(Suit.CLUBS, Rank.TWO))
         action = self.agent().select_action('pickup_decision', ctx, 0,
                                             [PickStock(), PickDiscard()])
         self.assertEqual(action, PickStock())
 
     def test_may_i_threshold_controls_calling(self):
-        ctx = self.ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
+        ctx = ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
         legal = [CallMayI(), Pass()]
         self.assertEqual(self.agent(may_i_ratio=1.0).select_action('may_i_decision', ctx, 0,
                                                                    legal), CallMayI())
@@ -407,7 +387,7 @@ class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
         from agents import ProbabilisticAgent
         nines = [Card(Suit.SPADES, Rank.NINE), Card(Suit.HEARTS, Rank.NINE),
                  Card(Suit.CLUBS, Rank.NINE)]
-        ctx = self.ctx_with_hand(self.SEVENS + nines + [Card(Suit.CLUBS, Rank.ACE),
+        ctx = ctx_with_hand(self.SEVENS + nines + [Card(Suit.CLUBS, Rank.ACE),
                                                         Card(Suit.DIAMONDS, Rank.TWO)])
         legal = ctx.legal_actions(0, 'discard_phase')
         self.assertEqual(self.agent().select_action('discard_phase', ctx, 0, legal),

@@ -181,7 +181,7 @@ class JoeEngine(EngineDriver, StateMachine):
         return not self.hand_is_empty()
 
     def is_tournament_over(self):
-        return self.ctx.current_round_idx >= 7
+        return self.ctx.current_round_idx >= self.ctx.config.num_rounds
 
     def round_cap_reached(self):
         return self.ctx.round_cap_reached()
@@ -203,9 +203,9 @@ class JoeEngine(EngineDriver, StateMachine):
 
     def on_enter_start_turn(self):
         self.ctx.rotate_player()
-        self.ctx.advance_action_counter()
+        self.ctx.count_turn()
         logger.debug(
-            f"--- START TURN: Player {self.ctx.active_player_idx} (Circuit {self.ctx.current_circuit}, Turn {self.ctx.total_actions}) ---")
+            f"--- START TURN: Player {self.ctx.active_player_idx} (Circuit {self.ctx.current_circuit}, Turn {self.ctx.turns_this_round}) ---")
 
     def before_resolve_pickup(self, action):
         if isinstance(action, PickDiscard):

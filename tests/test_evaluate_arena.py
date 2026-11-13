@@ -28,8 +28,7 @@ class TestEvaluationArena(unittest.TestCase):
         config = TournamentConfig(
             name="Test Micro-Tournament",
             agents=[RandomAgent(), RandomAgent(), RandomAgent(), RandomAgent()],
-            num_games=2,
-            rounds_per_game=1
+            num_games=2
         )
 
         runner = TournamentRunner(config)
@@ -63,8 +62,7 @@ class TestEvaluationArena(unittest.TestCase):
         config = TournamentConfig(
             name="Round Win Tracking Test",
             agents=[mock_agent, mock_agent, mock_agent, mock_agent],
-            num_games=1,
-            rounds_per_game=1
+            num_games=1
         )
         runner = TournamentRunner(config)
 
@@ -103,7 +101,7 @@ class TestEvaluationArena(unittest.TestCase):
 
         ctx = GameContext(num_players=3)
         ctx.execute_deal()
-        ctx.total_actions = 300  # 100 circuits of 3 players
+        ctx.turns_this_round = 300  # 100 circuits of 3 players
         final_hand = sorted(ctx.players[0].hand_list, key=lambda c: (int(c.suit), int(c.rank)))
         ctx.calculate_scores()
         ctx.execute_deal()  # the engine deals the next round straight away

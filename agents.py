@@ -25,6 +25,8 @@ from actions import (
     Wait,
 )
 from cards import Card, Rank, Suit
+from melds import find_melds, remove_meld
+from tensors import add_card, remove_card
 
 
 class Agent:
@@ -82,12 +84,12 @@ class HeuristicAgent(Agent):
 
             # 1. Holding the objective but not down: take a discard that fits the table
             if can_take_discard and not player.is_down and ctx.check_hand_objective(player_idx):
-                if self._is_playable_on_table(discard_top, ctx):
+                if ctx.is_key_card(int(discard_top.suit), int(discard_top.rank)):
                     return PickDiscard()
 
             # 2. Standard pickup logic
             if player.is_down:
-                if can_take_discard and self._is_playable_on_table(discard_top, ctx):
+                if can_take_discard and ctx.is_key_card(int(discard_top.suit), int(discard_top.rank)):
                     return PickDiscard()
             elif can_take_discard:
                 if self._advances_objective(discard_top, player_idx, ctx):
@@ -162,7 +164,7 @@ class HeuristicAgent(Agent):
                     synergy += 10000
 
                 # Penalize high point values to dump heavy deadwood
-                deadwood_val = self._get_deadwood_value(card, ctx)
+                deadwood_val = ctx.config.card_penalty(card.rank)
                 synergy -= (deadwood_val / 100.0)
 
                 if synergy < lowest_synergy:
@@ -208,8 +210,8 @@ class HeuristicAgent(Agent):
         hand = player.hand_list
         req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
 
-        has_sets = ctx.find_melds(player.private_hand, req_sets, 0) is not None
-        has_runs = ctx.find_melds(player.private_hand, 0, req_runs) is not None
+        has_sets = find_melds(player.private_hand, req_sets, 0) is not None
+        has_runs = find_melds(player.private_hand, 0, req_runs) is not None
 
         needs_sets = (req_sets > 0) and not has_sets
         needs_runs = (req_runs > 0) and not has_runs
@@ -251,22 +253,22 @@ class HeuristicAgent(Agent):
         """
         player = ctx.players[player_idx]
         has_objective = ctx.check_hand_objective(player_idx)
-        is_down = getattr(player, 'is_down', False)
+        is_down = player.is_down
 
         # 1. Key Card Phase (Objective met or already down)
         if has_objective or is_down:
-            if self._is_playable_on_table(target_card, ctx):
+            if ctx.is_key_card(int(target_card.suit), int(target_card.rank)):
                 num_players = len(ctx.players)
                 next_player = ctx.players[(player_idx + 1) % num_players]
-                if getattr(next_player, 'is_down', False) and len(next_player.hand_list) <= 2:
+                if next_player.is_down and len(next_player.hand_list) <= 2:
                     return 4000  # Radioactive
                 return 2000  # Standard Key Card
             return 0  # Garbage if not a key card
 
         # 2. Drafting Phase (Pre-Objective)
         req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
-        has_sets = ctx.find_melds(player.private_hand, req_sets, 0) is not None
-        has_runs = ctx.find_melds(player.private_hand, 0, req_runs) is not None
+        has_sets = find_melds(player.private_hand, req_sets, 0) is not None
+        has_runs = find_melds(player.private_hand, 0, req_runs) is not None
 
         needs_sets = (req_sets > 0) and not has_sets
         needs_runs = (req_runs > 0) and not has_runs
@@ -299,14 +301,14 @@ class HeuristicAgent(Agent):
         player = ctx.players[player_idx]
         req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
 
-        melds = ctx.find_melds(player.private_hand, req_sets, req_runs)
+        melds = find_melds(player.private_hand, req_sets, req_runs)
         if melds is None:
             return len(player.hand_list)
 
         # Cards left after laying the melds, minus any that could go on the table.
         remaining = player.private_hand
         for meld in melds:
-            remaining = ctx._remove_meld(remaining, meld)
+            remaining = remove_meld(remaining, meld)
 
         remaining_count = 0
         for suit in range(4):
@@ -326,7 +328,7 @@ class HeuristicAgent(Agent):
         prob = max(prob, turn_pressure)
 
         for i, p in enumerate(ctx.players):
-            if i != player_idx and getattr(p, 'is_down', False):
+            if i != player_idx and p.is_down:
                 cards_left = len(p.hand_list)
                 prob = max(prob, 1.0 - (cards_left * 0.1))
 
@@ -340,13 +342,13 @@ class HeuristicAgent(Agent):
         player = ctx.players[player_idx]
         req_sets, req_runs = ctx.config.objective_map[ctx.current_round_idx]
 
-        if ctx.find_melds(player.private_hand, req_sets, req_runs) is not None:
+        if find_melds(player.private_hand, req_sets, req_runs) is not None:
             return False
 
         base_progress = self._get_objective_progress(player.private_hand, req_sets, req_runs, ctx)
         temp_tensor = player.private_hand.copy()
         suit, rank = discard_card.suit.value, discard_card.rank.value
-        ctx._sync_ace(temp_tensor, suit, rank, increment=True)
+        add_card(temp_tensor, suit, rank)
 
         new_progress = self._get_objective_progress(temp_tensor, req_sets, req_runs, ctx)
         return new_progress > base_progress
@@ -360,7 +362,7 @@ class HeuristicAgent(Agent):
 
         temp_tensor = player.private_hand.copy()
         suit, rank = candidate_card.suit.value, candidate_card.rank.value
-        ctx._sync_ace(temp_tensor, suit, rank, increment=False)
+        remove_card(temp_tensor, suit, rank)
 
         new_progress = self._get_objective_progress(temp_tensor, req_sets, req_runs, ctx)
         return new_progress < base_progress
@@ -371,30 +373,9 @@ class HeuristicAgent(Agent):
             for s in range(min(total, req_sets), -1, -1):
                 r = total - s
                 if r <= req_runs:
-                    if ctx.find_melds(tensor, s, r) is not None:
+                    if find_melds(tensor, s, r) is not None:
                         return total
         return 0
-
-    def _get_deadwood_value(self, card, ctx):
-        """Penalty points for one card: Ace 20, 8 to King 10, 2 to 7 5 (from the config)."""
-        rank_val = int(card.rank)
-        if rank_val == 0 or rank_val == 13:
-            return ctx.config.points_ace
-        elif 7 <= rank_val <= 12:
-            return ctx.config.points_eight_to_king
-        return ctx.config.points_two_to_seven
-
-    def _is_playable_on_table(self, card, ctx):
-        """
-        True if the card could legally be placed on some meld on the table
-        (i.e. it would be a Key Card). Same test as GameContext.is_key_card.
-        """
-        suit, rank = int(card.suit), int(card.rank)
-        if np.any(ctx.table_sets[:, rank] > 0):
-            return True
-        if ctx._can_extend_run(suit, rank):
-            return True
-        return False
 
 
 class ProbabilisticAgent(HeuristicAgent):
@@ -452,10 +433,10 @@ class ProbabilisticAgent(HeuristicAgent):
                 if hand_tensor[suit, rank] == 0:
                     continue
                 remaining = hand_tensor.copy()
-                ctx._sync_ace(remaining, suit, rank, increment=False)
+                remove_card(remaining, suit, rank)
                 card = Card(Suit(suit), Rank(rank))
                 key = (self._objective_chance(remaining, ctx, player_idx),
-                       self._get_deadwood_value(card, ctx))
+                       ctx.config.card_penalty(card.rank))
                 if best is None or key > best[0]:
                     best = (key, card)
         return best[0][0], best[1]
@@ -470,7 +451,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
         discard_top = ctx.discard_pile[-1]
         with_discard = hand_tensor.copy()
-        ctx._sync_ace(with_discard, int(discard_top.suit), int(discard_top.rank), increment=True)
+        add_card(with_discard, int(discard_top.suit), int(discard_top.rank))
         baseline = self._objective_chance(hand_tensor, ctx, player_idx)
 
         if state_id == 'pickup_decision':
@@ -496,10 +477,10 @@ class ProbabilisticAgent(HeuristicAgent):
         """
         if not hasattr(self, '_cached_penalty_weights'):
             weights = np.zeros((4, 14), dtype=np.float32)
-            # Divide by 100 here to save operations during the evaluation loop
-            weights[:, 0] = ctx.config.points_ace / 100.0
-            weights[:, 1:7] = ctx.config.points_two_to_seven / 100.0
-            weights[:, 7:13] = ctx.config.points_eight_to_king / 100.0
+            # Divide by 100 here to save operations during the evaluation loop.
+            # Column 13 (the high Ace) stays 0 so each Ace is counted once.
+            for rank in range(13):
+                weights[:, rank] = ctx.config.card_penalty(rank) / 100.0
             self._cached_penalty_weights = weights
 
         return self._cached_penalty_weights
@@ -749,17 +730,15 @@ class ProbabilisticAgent(HeuristicAgent):
         # np.clip ensures we don't drop below 0 if matrix math gets weird
         return np.clip(2 - known_tensor, 0, 2)
 
-    def _calculate_seed_probability(self, seed, ctx, hand_tensor, player_idx, horizon_offset=0):
+    def _calculate_seed_probability(self, seed, ctx, available_tensor, unknown_deck_size,
+                                    horizon_offset=0):
         """
         Chance of completing a partial meld (seed) within the turns expected to
         remain this round (expected round length minus circuits played, plus
-        `horizon_offset`).
+        `horizon_offset`), given the cards still available.
         """
         if seed['distance'] == 0:
             return 1.0
-
-        available_tensor = self._get_available_tensor(ctx, hand_tensor, player_idx)
-        unknown_deck_size = float(np.sum(available_tensor[:, 0:13]))
 
         # --- DYNAMIC TICKING CLOCK ---
         if len(ctx.players) == 3:
@@ -814,9 +793,11 @@ class ProbabilisticAgent(HeuristicAgent):
             if not current_seeds:
                 break
 
+            available_tensor = self._get_available_tensor(ctx, working_hand, player_idx)
+            unknown_deck_size = float(np.sum(available_tensor[:, 0:13]))
             for seed in current_seeds:
-                seed['ev'] = self._calculate_seed_probability(seed, ctx, working_hand, player_idx,
-                                                              horizon_offset=horizon_offset)
+                seed['ev'] = self._calculate_seed_probability(
+                    seed, ctx, available_tensor, unknown_deck_size, horizon_offset=horizon_offset)
 
             # 3. Greedily pick the absolute highest probability seed
             best_seed = max(current_seeds, key=lambda x: x['ev'])
@@ -828,7 +809,7 @@ class ProbabilisticAgent(HeuristicAgent):
                 # Consume all available cards of this rank to avoid leaving stragglers
                 for s in range(4):
                     while working_hand[s, rank] > 0:
-                        ctx._sync_ace(working_hand, s, rank, increment=False)
+                        remove_card(working_hand, s, rank)
                         slotted_mask[s, rank] += 1
 
             elif best_seed['type'] == 'run':
@@ -837,7 +818,7 @@ class ProbabilisticAgent(HeuristicAgent):
                 start = best_seed['target_window_start']
                 for r in range(start, start + 4):
                     if working_hand[suit, r] > 0:
-                        ctx._sync_ace(working_hand, suit, r, increment=False)
+                        remove_card(working_hand, suit, r)
                         slotted_mask[suit, r] += 1
 
             # Accumulate the total probability
@@ -869,7 +850,7 @@ class ProbabilisticAgent(HeuristicAgent):
             if i != player_idx:
                 opp_hand_size = len(opp.hand_list)
 
-                if getattr(opp, 'is_down', False):
+                if opp.is_down:
                     if opp_hand_size == 0:
                         opp_threat = 1.0
                     else:
@@ -920,7 +901,7 @@ class ProbabilisticAgent(HeuristicAgent):
                 # Create the hypothetical future (Hand MINUS this card)
                 hypo_tensor = hand_tensor.copy()
                 suit, rank = int(card.suit), int(card.rank)
-                ctx._sync_ace(hypo_tensor, suit, rank, increment=False)
+                remove_card(hypo_tensor, suit, rank)
 
                 # Ask the EV Engine how good this resulting hand is
                 future_ev = self._evaluate_hand_state(hypo_tensor, ctx, player_idx)
@@ -942,7 +923,7 @@ class ProbabilisticAgent(HeuristicAgent):
                 # Step 1: Simulate the Pickup
                 hypo_tensor = hand_tensor.copy()
                 suit, rank = int(discard_top.suit), int(discard_top.rank)
-                ctx._sync_ace(hypo_tensor, suit, rank, increment=True)
+                add_card(hypo_tensor, suit, rank)
 
                 # Step 2: Simulate the Mandatory Discard
                 best_post_discard_ev = -float('inf')
@@ -952,7 +933,7 @@ class ProbabilisticAgent(HeuristicAgent):
                     for r in range(1, 14):
                         if hypo_tensor[s, r] > 0:
                             post_discard_tensor = hypo_tensor.copy()
-                            ctx._sync_ace(post_discard_tensor, s, r, increment=False)
+                            remove_card(post_discard_tensor, s, r)
 
                             ev = self._evaluate_hand_state(post_discard_tensor, ctx, player_idx)
                             if ev > best_post_discard_ev:
@@ -977,7 +958,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
             hypo_tensor = hand_tensor.copy()
             suit, rank = int(discard_top.suit), int(discard_top.rank)
-            ctx._sync_ace(hypo_tensor, suit, rank, increment=True)
+            add_card(hypo_tensor, suit, rank)
 
             # 2. Pickup: Hand + extra card, WITH the +1 'Virtual Turn' offset
             pickup_ev = self._evaluate_hand_state(hypo_tensor, ctx, player_idx,

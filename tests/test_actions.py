@@ -15,18 +15,11 @@ from actions import (
 )
 from cards import Card, Rank, Suit
 from game_context import GameContext
+from tests.test_utils import ctx_with_hand
 
 S, H, C, D = Suit.SPADES, Suit.HEARTS, Suit.CLUBS, Suit.DIAMONDS
 
 
-def ctx_with_hand(cards, round_idx=0):
-    ctx = GameContext(num_players=4)
-    ctx.current_round_idx = round_idx
-    player = ctx.players[0]
-    player.hand_list.clear()
-    player.private_hand.fill(0)
-    player.receive_cards(cards)
-    return ctx
 
 
 def test_pickup_offers_the_stock_and_an_available_discard():

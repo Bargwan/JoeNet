@@ -37,8 +37,8 @@ class Card:
         if deck_index not in (0, 1):
             raise ValueError("deck_index must be 0 or 1")
 
-        self.suit = suit
-        self.rank = rank
+        self.suit = Suit(suit)
+        self.rank = Rank(rank)
         self.deck_index = deck_index
 
         # Enforce Canonical ID: 0-51 (Deck 0) and 52-103 (Deck 1)
@@ -52,7 +52,12 @@ class Card:
         return f"{self._RANK_SYMBOLS[self.rank]}{self._SUIT_SYMBOLS[self.suit]}(ID:{self.id})"
 
     def __eq__(self, other):
+        if not isinstance(other, Card):
+            return NotImplemented
         return self.id == other.id
+
+    def __hash__(self):
+        return hash(self.id)
 
 
 def create_double_deck():

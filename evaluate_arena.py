@@ -11,6 +11,7 @@ from tqdm import tqdm
 from actions import GoDown
 from fast_engine import JoeEngine
 from game_context import GameContext
+from melds import find_melds
 from player import Player
 
 
@@ -36,7 +37,7 @@ def _log_round_cap_hands(ctx):
 
             counts = Player()
             counts.receive_cards(hand)
-            has_obj = ctx.find_melds(counts.private_hand, req_sets, req_runs) is not None
+            has_obj = find_melds(counts.private_hand, req_sets, req_runs) is not None
 
             f.write(f"Player {player_id} (Is Down: {is_down}):\n")
             f.write(f"  Objective Met: {has_obj}\n")
@@ -108,7 +109,7 @@ def _worker_simulate_single_game(config, seed=None):
         prev_round_idx = ctx.current_round_idx
         scores_before = [p.score for p in ctx.players]
 
-        turns_before = ctx.total_actions
+        turns_before = ctx.turns_this_round
         circuits_before = ctx.current_circuit
 
         engine.apply(action)
@@ -167,13 +168,11 @@ def _worker_simulate_single_game(config, seed=None):
 class TournamentConfig:
     """
     An arena run: the agents in seat order (agent 0 is the one evaluated) and
-    how many games to play. Every game is a full 7 rounds; rounds_per_game is
-    only used to turn round counts into rates.
+    how many games to play. Each game plays every round in the config.
     """
     name: str
     agents: list
     num_games: int = 100
-    rounds_per_game: int = 7
     log_round_caps: bool = False  # Log the hands of rounds ended by the max_turns safety net
 
     def __post_init__(self):
@@ -235,7 +234,7 @@ class TournamentRunner:
             all_turns.extend(r['round_turns'])
             all_circuits.extend(r['round_circuits'])
 
-        total_rounds_played = self.config.num_games * self.config.rounds_per_game
+        total_rounds_played = len(all_turns)
         elapsed = time.time() - start_time
 
         avg_turns = sum(all_turns) / len(all_turns) if all_turns else 0.0

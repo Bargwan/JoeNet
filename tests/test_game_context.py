@@ -7,6 +7,7 @@ from cards import Card, Rank, Suit
 from config import JoeConfig
 from game_context import GameContext
 from player import Player
+from tensors import add_card, remove_card
 from tests.test_utils import verify_mass_integrity
 
 
@@ -75,7 +76,7 @@ class TestGameContextIntegrity(unittest.TestCase):
         ]
         self.ctx.discard_pile.extend(cards)
         for card in cards[:-1]:
-            self.ctx._sync_ace(self.ctx.dead_cards, card.suit, card.rank, increment=True)
+            add_card(self.ctx.dead_cards, card.suit, card.rank)
 
         self.ctx.execute_pickup_stock()
 
@@ -395,12 +396,11 @@ class TestGameContext(unittest.TestCase):
         )
         self.assertEqual(len(self.player.hand_list), 0, "List and Tensor desynced.")
 
-    def test_sync_ace_underflow_protection(self):
+    def test_count_changes_stay_in_bounds(self):
         """
-        Verify that _sync_ace never takes a count below 0 (which would wrap round
+        Verify that add_card / remove_card never take a count below 0 (which would wrap round
         to 255 in an unsigned tensor) or above 10.
         """
-        ctx = GameContext()
         # An unsigned tensor, where an unprotected 0 - 1 would become 255
         mock_tensor = np.zeros((4, 14), dtype=np.uint8)
 
@@ -410,13 +410,13 @@ class TestGameContext(unittest.TestCase):
 
         # --- 1. Test Underflow Protection (0 - 1) ---
         # If unprotected, a uint8 0 minus 1 becomes 255.
-        ctx._sync_ace(mock_tensor, suit=suit_idx, rank=ace_low_idx, increment=False)
+        remove_card(mock_tensor, suit_idx, ace_low_idx)
 
         self.assertEqual(mock_tensor[suit_idx, ace_low_idx], 0, "Ace Low underflowed to 255!")
         self.assertEqual(mock_tensor[suit_idx, ace_high_idx], 0, "Ace High underflowed to 255!")
 
         # --- 2. Test Normal Increment (0 + 1) ---
-        ctx._sync_ace(mock_tensor, suit=suit_idx, rank=ace_low_idx, increment=True)
+        add_card(mock_tensor, suit_idx, ace_low_idx)
 
         self.assertEqual(mock_tensor[suit_idx, ace_low_idx], 1, "Ace Low failed to increment.")
         self.assertEqual(mock_tensor[suit_idx, ace_high_idx], 1, "Ace High failed to increment.")
@@ -426,7 +426,7 @@ class TestGameContext(unittest.TestCase):
         mock_tensor[suit_idx, ace_low_idx] = 10
         mock_tensor[suit_idx, ace_high_idx] = 10
 
-        ctx._sync_ace(mock_tensor, suit=suit_idx, rank=ace_low_idx, increment=True)
+        add_card(mock_tensor, suit_idx, ace_low_idx)
 
         self.assertEqual(mock_tensor[suit_idx, ace_low_idx], 10, "Ace Low exceeded safety cap.")
         self.assertEqual(mock_tensor[suit_idx, ace_high_idx], 10, "Ace High exceeded safety cap.")

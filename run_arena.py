@@ -28,7 +28,6 @@ def main():
         name=f"{args.mode.upper()} EVALUATION",
         agents=agents,
         num_games=args.games,
-        rounds_per_game=7
     )
 
     runner = TournamentRunner(config)

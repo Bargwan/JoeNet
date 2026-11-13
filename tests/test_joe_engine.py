@@ -3,6 +3,7 @@ import unittest
 from actions import CallMayI, Destination, GoDown, Pass, PickDiscard, PickStock, Wait
 from fast_engine import JoeEngine
 from game_context import GameContext
+from melds import find_melds
 from tests.test_utils import verify_mass_integrity
 
 
@@ -358,7 +359,7 @@ class TestJoeEngine(unittest.TestCase):
         self.engine.current_state = self.engine.go_down_decision
 
         # 3. ACT: Fire the GoDown decision
-        self.engine.resolve_go_down(GoDown(self.ctx.find_melds(player.private_hand, 2, 0)))
+        self.engine.resolve_go_down(GoDown(find_melds(player.private_hand, 2, 0)))
 
         # 4. ASSERT: State Routing
         self.assertEqual(
@@ -630,14 +631,14 @@ class TestJoeEngine(unittest.TestCase):
 
     def test_action_counter_progression_and_reset(self):
         """
-        Verify that total_actions (the turn counter) goes up by one per turn,
+        Verify that turns_this_round (the turn counter) goes up by one per turn,
         that current_circuit is turns divided by players, and both reset on a new deal.
         """
         # 1. Start of the round
         self.ctx.execute_deal()  # deals the cards and resets the turn count
         self.engine.deal_cards()  # starts the first turn
 
-        self.assertEqual(self.ctx.total_actions, 1, "The first turn should be turn 1")
+        self.assertEqual(self.ctx.turns_this_round, 1, "The first turn should be turn 1")
         self.assertEqual(self.ctx.current_circuit, 0, "Not a full circuit yet")
 
         # 2. Three discards start turns 2, 3 and 4
@@ -646,7 +647,7 @@ class TestJoeEngine(unittest.TestCase):
         self.engine.perform_discard(0)
 
         # Turn 4 has started: 4 turns / 4 players = circuit 1
-        self.assertEqual(self.ctx.total_actions, 4)
+        self.assertEqual(self.ctx.turns_this_round, 4)
         self.assertEqual(self.ctx.current_circuit, 1)
 
         # 3. Force a round transition (e.g. by someone going out)
@@ -654,7 +655,7 @@ class TestJoeEngine(unittest.TestCase):
         self.ctx.execute_deal()  # deals the cards and resets the turn count
         self.engine.deal_cards()
 
-        self.assertEqual(self.ctx.total_actions, 1, "The turn counter must reset on a new deal")
+        self.assertEqual(self.ctx.turns_this_round, 1, "The turn counter must reset on a new deal")
         self.assertEqual(self.ctx.current_circuit, 0)
 
     def test_may_i_decision_action_pass(self):

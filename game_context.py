@@ -22,7 +22,9 @@ from actions import (
 )
 from cards import Rank, Suit, create_double_deck
 from config import JoeConfig
+from melds import find_all_melds, find_melds, meld_cards
 from player import Player
+from tensors import add_card, remove_card
 
 ACE_LOW = 0
 ACE_HIGH = 13
@@ -88,7 +90,7 @@ class GameContext:
         self.active_player_idx = 0
         self.dealer_idx = 0
         self.current_round_idx = 0
-        self.total_actions = 0  # turns started this round (despite the name)
+        self.turns_this_round = 0
         self.may_i_target_idx = None
         # Who discarded the top card of the discard pile; None for the opening upcard.
         self.top_discarder_idx = None
@@ -115,13 +117,13 @@ class GameContext:
     @property
     def current_circuit(self):
         """Turns started this round divided by the number of players (rounded down)."""
-        return self.total_actions // self.num_players
+        return self.turns_this_round // self.num_players
 
     def execute_deal(self):
         """
         Resets the board, shuffles deck, deals 11 cards to each player, and flips one to discard.
         """
-        self.total_actions = 0
+        self.turns_this_round = 0
 
         # --- FULL BOARD RESET FOR NEW ROUND ---
         self.deck = create_double_deck()
@@ -151,15 +153,10 @@ class GameContext:
         # 2. Deal 11 cards to each player
         for _ in range(11):
             for player in self.players:
-                if not self.deck:
-                    raise ValueError("Ran out of cards during deal!")
-                card = self.deck.pop(0)
-                player.receive_cards([card])
+                player.receive_cards([self.deck.pop(0)])
 
         # 3. Turn over the opening upcard (nobody discarded it)
-        if self.deck:
-            initial_discard = self.deck.pop(0)
-            self.discard_pile.append(initial_discard)
+        self.discard_pile.append(self.deck.pop(0))
         self.top_discarder_idx = None
         self.stock_draw_pending = False
         self.top_discard_available = True
@@ -179,9 +176,9 @@ class GameContext:
         # The first turn's rotate_player() then hands play to the player after the dealer.
         self.active_player_idx = self.dealer_idx
 
-    def advance_action_counter(self):
-        """Counts a new turn (see total_actions and current_circuit)."""
-        self.total_actions += 1
+    def count_turn(self):
+        """Counts a new turn (see turns_this_round and current_circuit)."""
+        self.turns_this_round += 1
 
     # --- Round end ---
 
@@ -250,7 +247,7 @@ class GameContext:
         self.dead_cards.fill(0)
         if not self.top_discard_available:
             # An exposed card stays buried until it is covered again.
-            self._sync_ace(self.dead_cards, int(top_card.suit), int(top_card.rank), increment=True)
+            add_card(self.dead_cards, int(top_card.suit), int(top_card.rank))
 
     def _draw_from_stock(self):
         """Takes the top stock card, rebuilding the stock at once if that emptied it."""
@@ -316,115 +313,13 @@ class GameContext:
         hand_tensor = self.players[player_idx].private_hand
         req_sets, req_runs = self.config.objective_map[self.current_round_idx]
 
-        return self.find_melds(hand_tensor, req_sets, req_runs) is not None
+        return find_melds(hand_tensor, req_sets, req_runs) is not None
 
     def _record_action(self, count_tensor, player_idx, suit, rank):
         """Adds one to a player's pickup or discard count for a card (capped at 10)."""
-        self._sync_ace(count_tensor[player_idx], suit, rank, increment=True)
+        add_card(count_tensor[player_idx], suit, rank)
 
-    def _sync_ace(self, tensor, suit, rank, increment=False):
-        """
-        Adds (increment=True) or removes one copy of a card in a count tensor,
-        keeping an Ace's columns 0 and 13 in step. Counts stay between 0 and 10.
-        """
-        # Convert to a Python int first to avoid NumPy scalar overflow warnings
-        current_val = int(tensor[suit, rank])
-
-        if increment:
-            # Cap at 10
-            tensor[suit, rank] = min(current_val + 1, 10)
-            if rank == 0:
-                tensor[suit, 13] = min(int(tensor[suit, 13]) + 1, 10)
-            elif rank == 13:
-                tensor[suit, 0] = min(int(tensor[suit, 0]) + 1, 10)
-        else:
-            # Floor at 0 (an unsigned tensor would otherwise wrap round to 255)
-            tensor[suit, rank] = max(current_val - 1, 0)
-            if rank == 0:
-                tensor[suit, 13] = max(int(tensor[suit, 13]) - 1, 0)
-            elif rank == 13:
-                tensor[suit, 0] = max(int(tensor[suit, 0]) - 1, 0)
-
-    # --- Melds ---
-    # A meld is a tuple:
-    #   ('run', suit, start) - 4 cards of `suit` at positions start..start+3
-    #                          (position 0 = low Ace, 13 = high Ace)
-    #   ('set', rank)        - 3 cards of `rank`. Which suits doesn't matter: any
-    #                          leftover card of that rank can go straight onto the set.
-    # Melds are minimum size; longer melds are made by placing Key Cards afterwards.
-
-    def find_melds(self, tensor, sets_needed, runs_needed):
-        """One combination of melds meeting the objective, or None if the hand can't."""
-        return next(self._meld_combinations(tensor, sets_needed, runs_needed), None)
-
-    def find_all_melds(self, tensor, sets_needed, runs_needed):
-        """Every distinct combination of melds meeting the objective (possibly empty)."""
-        return list(self._meld_combinations(tensor, sets_needed, runs_needed))
-
-    def _meld_combinations(self, tensor, sets_needed, runs_needed):
-        """Yields each distinct combination of melds once, in a fixed order."""
-        candidates = self._candidate_melds(tensor)
-        yield from self._combine_melds(tensor, sets_needed, runs_needed, candidates, 0)
-
-    def _combine_melds(self, tensor, sets_needed, runs_needed, candidates, start):
-        if sets_needed == 0 and runs_needed == 0:
-            yield []
-            return
-        # Candidates are tried in list order, never going back to an earlier one,
-        # so each combination appears once. Repeating the same candidate is allowed
-        # (two sets of 7s, or two identical runs).
-        for i in range(start, len(candidates)):
-            meld = candidates[i]
-            if (meld[0] == 'run' and runs_needed == 0) or (meld[0] == 'set' and sets_needed == 0):
-                continue
-            remaining = self._remove_meld(tensor, meld)
-            if remaining is None:
-                continue
-            for rest in self._combine_melds(remaining,
-                                            sets_needed - (meld[0] == 'set'),
-                                            runs_needed - (meld[0] == 'run'),
-                                            candidates, i):
-                yield [meld] + rest
-
-    def _candidate_melds(self, tensor):
-        """Every meld the hand could make on its own: runs first, then sets."""
-        runs = [('run', suit, start) for suit in range(4) for start in range(11)
-                if np.all(tensor[suit, start:start + 4] >= 1)]
-        sets = [('set', rank) for rank in range(13) if tensor[:, rank].sum() >= 3]
-        return runs + sets
-
-    def _set_suits(self, tensor, rank):
-        """The suits of the 3 cards a set of `rank` uses: the most plentiful suits first."""
-        counts = [int(tensor[suit, rank]) for suit in range(4)]
-        suits = []
-        for _ in range(3):
-            suit = max(range(4), key=lambda s: counts[s])
-            if counts[suit] == 0:
-                return None
-            counts[suit] -= 1
-            suits.append(suit)
-        return suits
-
-    def _meld_cards(self, tensor, meld):
-        """The (suit, rank) of each card a meld takes from this hand tensor, or None if missing."""
-        if meld[0] == 'run':
-            _, suit, start = meld
-            if not (0 <= start <= 10 and np.all(tensor[suit, start:start + 4] >= 1)):
-                return None
-            return [(suit, pos % 13) for pos in range(start, start + 4)]
-        _, rank = meld
-        suits = self._set_suits(tensor, rank)
-        return None if suits is None else [(suit, rank) for suit in suits]
-
-    def _remove_meld(self, tensor, meld):
-        """A copy of the hand tensor without the meld's cards, or None if they aren't there."""
-        cards = self._meld_cards(tensor, meld)
-        if cards is None:
-            return None
-        remaining = tensor.copy()
-        for suit, rank in cards:
-            self._sync_ace(remaining, suit, rank)
-        return remaining
+    # --- Melds (see melds.py for the meld format and search) ---
 
     def go_down(self, player_idx, melds=None):
         """
@@ -437,7 +332,7 @@ class GameContext:
         req_sets, req_runs = self.config.objective_map[self.current_round_idx]
 
         if melds is None:
-            melds = self.find_melds(player.private_hand, req_sets, req_runs)
+            melds = find_melds(player.private_hand, req_sets, req_runs)
             if melds is None:
                 raise ValueError(f"Player {player_idx} cannot meet the objective.")
         melds = [tuple(m) for m in melds]
@@ -453,18 +348,18 @@ class GameContext:
         hand = player.private_hand.copy()
         laid = []
         for meld in sorted(melds, key=lambda m: m[0] != 'run'):
-            cards = self._meld_cards(hand, meld)
+            cards = meld_cards(hand, meld)
             if cards is None:
                 raise ValueError(f"Player {player_idx} does not hold the cards for {meld}.")
             for suit, rank in cards:
-                self._sync_ace(hand, suit, rank)
+                remove_card(hand, suit, rank)
             laid.append((meld, cards))
 
         for meld, cards in laid:
             table = self.table_runs if meld[0] == 'run' else self.table_sets
             for suit, rank in cards:
-                player.discard(suit, rank)
-                self._sync_ace(table, suit, rank, increment=True)
+                player.remove_card(suit, rank)
+                add_card(table, suit, rank)
             if meld[0] == 'run':
                 _, suit, start = meld
                 self.runs_on_table.append(TableRun(suit, start, start + 3))
@@ -490,7 +385,7 @@ class GameContext:
                 suit, rank = int(card.suit), int(card.rank)
                 destinations = self.placement_destinations(suit, rank)
                 if destinations:
-                    player.discard(suit, rank)
+                    player.remove_card(suit, rank)
                     self._place_on_table(suit, rank, destinations[-1])  # runs listed after sets
                     placed = True
 
@@ -539,7 +434,7 @@ class GameContext:
         """Puts a card (already removed from a hand) onto a meld at the chosen destination."""
         rank = rank % 13
         if destination == Destination.ON_SET:
-            self._sync_ace(self.table_sets, suit, rank, increment=True)
+            add_card(self.table_sets, suit, rank)
             return
 
         run, pos = self._find_run_end(suit, rank, destination)
@@ -547,7 +442,7 @@ class GameContext:
             run.low = pos
         else:
             run.high = pos
-        self._sync_ace(self.table_runs, suit, rank, increment=True)
+        add_card(self.table_runs, suit, rank)
 
     def execute_discard(self, player_idx, card_index):
         """Moves a card from the player's hand to the discard pile, burying the old top card."""
@@ -557,12 +452,12 @@ class GameContext:
         card_to_discard = player.hand_list[card_index]
 
         # 1. Remove from player's hand
-        player.discard(int(card_to_discard.suit), int(card_to_discard.rank))
+        player.remove_card(int(card_to_discard.suit), int(card_to_discard.rank))
 
         # 2. Bury the current top card, unless it was already buried (exposed by a take)
         if self.discard_pile and self.top_discard_available:
             old_top = self.discard_pile[-1]
-            self._sync_ace(self.dead_cards, int(old_top.suit), int(old_top.rank), increment=True)
+            add_card(self.dead_cards, int(old_top.suit), int(old_top.rank))
 
         # 3. Place the new card on top
         self.discard_pile.append(card_to_discard)
@@ -584,7 +479,7 @@ class GameContext:
         if destination not in self.placement_destinations(suit, rank):
             raise ValueError(f"{card} cannot be placed at destination {destination}.")
 
-        player.discard(suit, rank)
+        player.remove_card(suit, rank)
         self._place_on_table(suit, rank, destination)
 
     def start_may_i_checks(self):
@@ -609,8 +504,7 @@ class GameContext:
         if target_player.is_down:
             return False
 
-        limit = getattr(self.config, 'max_may_is', 3)
-        if target_player.may_is_used >= limit:
+        if target_player.may_is_used >= self.config.max_may_is:
             return False
 
         return True
@@ -648,13 +542,11 @@ class GameContext:
         new_ctx.active_player_idx = self.active_player_idx
         new_ctx.dealer_idx = self.dealer_idx
         new_ctx.current_round_idx = self.current_round_idx
-        new_ctx.total_actions = self.total_actions
+        new_ctx.turns_this_round = self.turns_this_round
         new_ctx.top_discarder_idx = self.top_discarder_idx
         new_ctx.stock_draw_pending = self.stock_draw_pending
         new_ctx.top_discard_available = self.top_discard_available
-
-        if hasattr(self, 'may_i_target_idx'):
-            new_ctx.may_i_target_idx = self.may_i_target_idx
+        new_ctx.may_i_target_idx = self.may_i_target_idx
 
         return new_ctx
 
@@ -681,23 +573,14 @@ class GameContext:
 
     def hand_penalty(self, player_idx: int) -> int:
         """Penalty points for the cards currently in a player's hand (rules.md Section 9)."""
-        total = 0
-        for card in self.players[player_idx].hand_list:
-            rank_val = int(card.rank)
-            if rank_val == 0:  # Ace
-                total += self.config.points_ace
-            elif 7 <= rank_val <= 12:  # 8 through King
-                total += self.config.points_eight_to_king
-            else:  # 2 through 7
-                total += self.config.points_two_to_seven
-        return total
+        return sum(self.config.card_penalty(card.rank)
+                   for card in self.players[player_idx].hand_list)
 
     def legal_actions(self, player_idx: int, state_id: str) -> list:
         """
         The actions (see actions.py) the player may take at this decision.
         Each card appears once, however many copies of it the hand holds.
         """
-        state_id = state_id.lower().replace(' ', '_').replace('-', '_')
         player = self.players[player_idx]
 
         if state_id == 'pickup_decision':
@@ -711,7 +594,7 @@ class GameContext:
 
         if state_id == 'go_down_decision':
             req_sets, req_runs = self.config.objective_map[self.current_round_idx]
-            options = self.find_all_melds(player.private_hand, req_sets, req_runs)
+            options = find_all_melds(player.private_hand, req_sets, req_runs)
             return [GoDown(tuple(melds)) for melds in options] + [Wait()]
 
         faces = sorted({(int(c.suit), int(c.rank)) for c in player.hand_list})

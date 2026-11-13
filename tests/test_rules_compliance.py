@@ -20,7 +20,9 @@ from cards import Card, Rank, Suit
 from engine import JoeEngine as SlowEngine
 from fast_engine import JoeEngine as FastEngine
 from game_context import GameContext, TableRun
-from tests.test_utils import verify_mass_integrity
+from melds import find_all_melds
+from tensors import add_card
+from tests.test_utils import ctx_with_hand, verify_mass_integrity
 
 ENGINES = [pytest.param(FastEngine, id="fast_engine"), pytest.param(SlowEngine, id="engine")]
 
@@ -65,7 +67,7 @@ def offered_destinations(ctx, card, player_idx=0):
     player = ctx.players[player_idx]
     player.receive_cards([card])
     legal = ctx.legal_actions(player_idx, "table_play_phase")
-    player.discard(int(card.suit), int(card.rank))
+    player.remove_card(int(card.suit), int(card.rank))
     return {a.destination for a in legal
             if isinstance(a, Place) and (a.suit, a.rank) == (card.suit, card.rank)}
 
@@ -241,14 +243,6 @@ def three_of(rank, suits=(S, H, D)):
     return [Card(suit, rank) for suit in suits]
 
 
-def ctx_with_hand(cards, round_idx):
-    ctx = GameContext(num_players=4)
-    ctx.current_round_idx = round_idx
-    player = ctx.players[0]
-    player.hand_list.clear()
-    player.private_hand.fill(0)
-    player.receive_cards(cards)
-    return ctx
 
 
 SEVENS_NINES_QUEENS = three_of(Rank.SEVEN) + three_of(Rank.NINE) + three_of(Q)
@@ -256,11 +250,11 @@ SEVENS_NINES_QUEENS = three_of(Rank.SEVEN) + three_of(Rank.NINE) + three_of(Q)
 
 def test_find_all_melds_lists_each_way_to_go_down_once():
     ctx = ctx_with_hand(SEVENS_NINES_QUEENS, round_idx=0)  # [3, 3]
-    options = ctx.find_all_melds(ctx.players[0].private_hand, 2, 0)
+    options = find_all_melds(ctx.players[0].private_hand, 2, 0)
     assert sorted(options) == sorted([
-        [('set', Rank.SEVEN), ('set', Rank.NINE)],
-        [('set', Rank.SEVEN), ('set', Q)],
-        [('set', Rank.NINE), ('set', Q)],
+        (('set', Rank.SEVEN), ('set', Rank.NINE)),
+        (('set', Rank.SEVEN), ('set', Q)),
+        (('set', Rank.NINE), ('set', Q)),
     ])
 
 
@@ -494,7 +488,7 @@ def rig_stock_and_discards(ctx, stock_card, discards):
     ctx.discard_pile = list(discards)
     ctx.dead_cards.fill(0)
     for card in discards[:-1]:
-        ctx._sync_ace(ctx.dead_cards, int(card.suit), int(card.rank), increment=True)
+        add_card(ctx.dead_cards, int(card.suit), int(card.rank))
 
 
 def fresh_cards(n):

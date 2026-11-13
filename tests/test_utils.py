@@ -1,5 +1,20 @@
 import numpy as np
 
+from game_context import GameContext
+
+
+def ctx_with_hand(cards, round_idx=0, discard_top=None, num_players=4):
+    """A fresh game in round `round_idx` where player 0 holds exactly `cards`."""
+    ctx = GameContext(num_players=num_players)
+    ctx.current_round_idx = round_idx
+    player = ctx.players[0]
+    player.hand_list.clear()
+    player.private_hand.fill(0)
+    player.receive_cards(cards)
+    if discard_top is not None:
+        ctx.discard_pile.append(discard_top)
+    return ctx
+
 
 def verify_mass_integrity(test_case, ctx, expected_total=None):
     """
