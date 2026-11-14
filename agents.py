@@ -7,6 +7,7 @@ Agents that play Joe. At each decision an agent is given the legal actions
 - ProbabilisticAgent: chooses by expected value, using draw probabilities.
 - BayesianAgent:      planned; not implemented yet.
 """
+import functools
 import itertools
 import math
 import random
@@ -36,6 +37,31 @@ def _run_distance(rank_a, rank_b):
     positions = {0: (0, 13)}
     return min(abs(a - b) for a in positions.get(int(rank_a), (int(rank_a),))
                for b in positions.get(int(rank_b), (int(rank_b),)))
+
+
+@functools.lru_cache(maxsize=None)
+def _chance_of_copies(required, available, unknown, draws):
+    """ProbabilisticAgent._chance_of_copies with whole-number arguments (cached)."""
+    if required <= 0:
+        return 1.0
+    if available < required or draws < required:
+        return 0.0
+    miss = sum(math.comb(available, k) * math.comb(unknown - available, draws - k)
+               for k in range(required))
+    return 1.0 - miss / math.comb(unknown, draws)
+
+
+@functools.lru_cache(maxsize=None)
+def _chance_of_each(counts, unknown, draws):
+    """ProbabilisticAgent._chance_of_each with whole-number arguments (cached)."""
+    if any(a <= 0 for a in counts) or draws < len(counts):
+        return 0.0
+    total = math.comb(unknown, draws)
+    chance = 0.0
+    for size in range(len(counts) + 1):
+        for missed in itertools.combinations(counts, size):
+            chance += (-1) ** size * math.comb(unknown - sum(missed), draws) / total
+    return max(0.0, chance)
 
 
 # Meld level of a card that shares no meld with another card in hand (see _meld_level)
@@ -480,6 +506,7 @@ class ProbabilisticAgent(HeuristicAgent):
         self.may_i_ratio = may_i_ratio
         self.min_horizon = min_horizon
         self.undown_threat = undown_threat
+        self._facts = None  # see _view_facts
         self.threat_scale = threat_scale
         self.survival_weight = survival_weight
 
@@ -577,15 +604,8 @@ class ProbabilisticAgent(HeuristicAgent):
         `required` of the `available` copies wanted (hypergeometric).
         """
         unknown = int(unknown)
-        draws = min(int(draws), unknown)
-        available = int(available)
-        if required <= 0:
-            return 1.0
-        if available < required or draws < required:
-            return 0.0
-        miss = sum(math.comb(available, k) * math.comb(unknown - available, draws - k)
-                   for k in range(required))
-        return 1.0 - miss / math.comb(unknown, draws)
+        return _chance_of_copies(int(required), int(available), unknown,
+                                 min(int(draws), unknown))
 
     @staticmethod
     def _chance_of_each(available_counts, unknown, draws):
@@ -595,16 +615,8 @@ class ProbabilisticAgent(HeuristicAgent):
         (inclusion-exclusion over the cards that could be missed).
         """
         unknown = int(unknown)
-        draws = min(int(draws), unknown)
-        counts = [int(a) for a in available_counts]
-        if any(a <= 0 for a in counts) or draws < len(counts):
-            return 0.0
-        total = math.comb(unknown, draws)
-        chance = 0.0
-        for size in range(len(counts) + 1):
-            for missed in itertools.combinations(counts, size):
-                chance += (-1) ** size * math.comb(unknown - sum(missed), draws) / total
-        return max(0.0, chance)
+        return _chance_of_each(tuple(int(a) for a in available_counts), unknown,
+                               min(int(draws), unknown))
 
     def _get_expected_stock_value(self, view, hand_tensor, player_idx):
         """
@@ -620,6 +632,67 @@ class ProbabilisticAgent(HeuristicAgent):
 
         # Weights are divided by 100, so multiply back to get points
         return (np.sum(available * weights) / total_unknown_cards) * 100.0
+
+    def _pickup_options_ev(self, view, hand_tensor, player_idx, discard_top):
+        """
+        (EV of taking the top discard, expected EV of drawing from the stock),
+        each after the best discard, so the two real options are compared on equal
+        terms. The stock average is weighted by each unseen card's copies (the top
+        discard excluded). To keep it fast:
+        - after adding a card, only discarding that card or one of the current
+          hand's 3 best discards is tried;
+        - cards that can't matter (not a Key Card and, while not down, sharing no
+          rank with a held card and not within 3 ranks of one in its suit) are
+          grouped by penalty value and evaluated once per group.
+        """
+        def evaluate(tensor):
+            return self._evaluate_hand_state(tensor, view, player_idx)
+
+        keep_all = evaluate(hand_tensor)  # the drawn card is discarded again
+        drops = []
+        for s, r, _ in faces(hand_tensor):
+            without = hand_tensor.copy()
+            remove_card(without, s, r)
+            drops.append((evaluate(without), s, r))
+        best_drops = sorted(drops, reverse=True)[:3]
+
+        def best_after(suit, rank):
+            best = keep_all
+            for _, ds, dr in best_drops:
+                tensor = hand_tensor.copy()
+                add_card(tensor, suit, rank)
+                remove_card(tensor, ds, dr)
+                best = max(best, evaluate(tensor))
+            return best
+
+        top_suit, top_rank = int(discard_top.suit), int(discard_top.rank)
+        take_ev = best_after(top_suit, top_rank)
+
+        unseen = self._get_available_tensor(view, hand_tensor, player_idx)[:, :13].astype(float)
+        unseen[top_suit, top_rank] = max(0.0, unseen[top_suit, top_rank] - 1)
+        total = unseen.sum()
+        if total == 0:
+            return take_ev, keep_all
+
+        is_down = view.me.is_down
+        held = [(s, r) for s, r, _ in faces(hand_tensor) if r < 13]
+        stock_ev = 0.0
+        groups = {}  # penalty value -> [copies, a representative card]
+        for s in range(4):
+            for r in range(13):
+                copies = unseen[s, r]
+                if copies == 0:
+                    continue
+                matters = self._is_key(view, s, r) or (not is_down and any(
+                    hr == r or (hs == s and _run_distance(hr, r) <= 3) for hs, hr in held))
+                if matters:
+                    stock_ev += copies * best_after(s, r)
+                else:
+                    group = groups.setdefault(view.config.card_penalty(r), [0.0, (s, r)])
+                    group[0] += copies
+        for copies, (s, r) in groups.values():
+            stock_ev += copies * best_after(s, r)
+        return take_ev, stock_ev / total
 
     # ==========================================
     # HAND EVALUATION
@@ -660,7 +733,7 @@ class ProbabilisticAgent(HeuristicAgent):
         # Deadwood: cards outside the planned melds that can't be placed on the table
         deadwood = np.clip(hand_tensor - slotted_mask, 0, None)
         for suit, rank, _ in list(faces(deadwood)):
-            if view.is_key_card(suit, rank):
+            if self._is_key(view, suit, rank):
                 deadwood[suit, rank] = 0
                 if rank == 0:
                     deadwood[suit, 13] = 0
@@ -679,7 +752,7 @@ class ProbabilisticAgent(HeuristicAgent):
         for i, opp in enumerate(view.players):
             if i == player_idx:
                 continue
-            known = self._known_held(view, i)
+            known = self._view_facts(view)['known'][i]
             known_count = float(np.sum(known[:, :13]))
             if known_count > opp.hand_size:
                 opponents_expected_penalty += opp.hand_size * avg_unknown_card_val
@@ -704,23 +777,23 @@ class ProbabilisticAgent(HeuristicAgent):
         with at least one card held (runs), with how many cards each still needs.
         """
         seeds = []
+        rows = hand_tensor.tolist()  # plain lists: much faster than NumPy for 4-card windows
 
         if req_sets > 0:
-            rank_counts = np.sum(hand_tensor, axis=0)
             for rank in range(13):
-                held_count = int(rank_counts[rank])
+                held_count = sum(row[rank] for row in rows)
                 if held_count > 0:
                     seeds.append({'type': 'set', 'distance': max(0, 3 - held_count),
                                   'target_rank': rank, 'held_count': held_count})
 
         if req_runs > 0:
             for suit in range(4):
+                row = rows[suit]
                 # 11 windows of 4 positions: 0-3, 1-4, ... 10-13
                 for start_idx in range(11):
-                    window = hand_tensor[suit, start_idx:start_idx + 4]
-                    held_unique_ranks = np.count_nonzero(window)  # duplicates count once
+                    missing = [pos for pos in range(start_idx, start_idx + 4) if row[pos] == 0]
+                    held_unique_ranks = 4 - len(missing)  # duplicates count once
                     if held_unique_ranks > 0:
-                        missing = [start_idx + offset for offset in np.where(window == 0)[0]]
                         seeds.append({'type': 'run', 'distance': 4 - held_unique_ranks,
                                       'suit': suit, 'target_window_start': start_idx,
                                       'missing_ranks': missing,
@@ -741,36 +814,66 @@ class ProbabilisticAgent(HeuristicAgent):
         to hold. The top discard and the opponents' unseen cards are counted as
         available.
         """
-        known = (view.table_sets.astype(np.int16) + view.table_runs + view.dead_cards
-                 + hand_tensor)
-        for i in range(view.num_players):
-            if i != player_idx:
-                known += self._known_held(view, i)
-        return np.clip(2 - known, 0, 2)
+        return np.clip(2 - (self._view_facts(view)['accounted'] + hand_tensor), 0, 2)
 
-    def _calculate_seed_probability(self, seed, view, available_tensor, unknown_deck_size,
-                                    horizon_offset=0):
+    def _view_facts(self, view):
         """
-        Chance of completing a partial meld (seed) with the draws expected to
-        remain this round, given the cards still available.
+        Facts that depend only on the view, not on the hand being evaluated:
+        which cards are Key Cards, each opponent's known cards, and every card
+        accounted for outside our hand. Worked out once per view and reused, since
+        nothing changes while one decision is made (select_action clears it).
+        """
+        facts = self._facts
+        if facts is None or facts['view'] is not view:
+            known = {i: self._known_held(view, i)
+                     for i in range(view.num_players) if i != view.player_idx}
+            accounted = view.table_sets.astype(np.int16) + view.table_runs + view.dead_cards
+            for held in known.values():
+                accounted = accounted + held
+            facts = {'view': view, 'known': known, 'accounted': accounted,
+                     'key': [[view.is_key_card(s, r) for r in range(14)] for s in range(4)]}
+            self._facts = facts
+        return facts
+
+    def _is_key(self, view, suit, rank):
+        """view.is_key_card, remembered for this view."""
+        return self._view_facts(view)['key'][suit][rank]
+
+    @staticmethod
+    def _calculate_seed_probability(seed, available, unknown, draws):
+        """
+        Chance of completing a partial meld (seed) in `draws` draws from `unknown`
+        unseen cards, given the copies still available (`available`: the available
+        tensor as nested lists; `unknown` and `draws` whole numbers, draws <= unknown).
         """
         if seed['distance'] == 0:
             return 1.0
-        draws = self._remaining_draws(view, horizon_offset)
         if seed['type'] == 'set':
-            live = np.sum(available_tensor[:, seed['target_rank']])
-            return self._chance_of_copies(seed['distance'], live, unknown_deck_size, draws)
-        suit = seed['suit']
-        return self._chance_of_each([available_tensor[suit, pos] for pos in seed['missing_ranks']],
-                                    unknown_deck_size, draws)
+            live = sum(row[seed['target_rank']] for row in available)
+            return _chance_of_copies(seed['distance'], live, unknown, draws)
+        row = available[seed['suit']]
+        return _chance_of_each(tuple(row[pos] for pos in seed['missing_ranks']), unknown, draws)
 
     def _find_best_seed_allocation(self, hand_tensor, req_sets,
                                    req_runs, view, player_idx, horizon_offset=0):
         """
         Greedily picks, one meld at a time, the seed most likely to be completed,
         and multiplies their chances into p_win (greedy, so not guaranteed best).
-        Returns (p_win, mask of the cards the chosen seeds use).
+        Returns (p_win, mask of the cards the chosen seeds use). Results are
+        remembered for this view, as the same hand is often evaluated again.
         """
+        cache = self._view_facts(view).setdefault('allocations', {})
+        key = (hand_tensor.tobytes(), req_sets, req_runs, horizon_offset)
+        if key not in cache:
+            cache[key] = self._allocate_seeds(hand_tensor, req_sets, req_runs, view,
+                                              player_idx, horizon_offset)
+        p_win, slotted_mask = cache[key]
+        return p_win, slotted_mask.copy()
+
+    def _allocate_seeds(self, hand_tensor, req_sets, req_runs, view, player_idx,
+                        horizon_offset):
+        """The work behind _find_best_seed_allocation."""
+        expected_draws = self._remaining_draws(view, horizon_offset)
         p_win = 1.0
         slotted_mask = np.zeros((4, 14), dtype=np.int8)
         working_hand = hand_tensor.copy()
@@ -783,11 +886,11 @@ class ProbabilisticAgent(HeuristicAgent):
             if not current_seeds:
                 break
 
-            available_tensor = self._get_available_tensor(view, working_hand, player_idx)
-            unknown_deck_size = float(np.sum(available_tensor[:, 0:13]))
+            available = self._get_available_tensor(view, working_hand, player_idx).tolist()
+            unknown = sum(sum(row[:13]) for row in available)
+            draws = min(int(expected_draws), unknown)
             for seed in current_seeds:
-                seed['ev'] = self._calculate_seed_probability(
-                    seed, view, available_tensor, unknown_deck_size, horizon_offset=horizon_offset)
+                seed['ev'] = self._calculate_seed_probability(seed, available, unknown, draws)
 
             best_seed = max(current_seeds, key=lambda x: x['ev'])
 
@@ -827,7 +930,7 @@ class ProbabilisticAgent(HeuristicAgent):
         goes down and out in one turn: undown_threat.
         """
         outs = sum(float(available_tensor[s, r]) for s in range(4) for r in range(13)
-                   if view.is_key_card(s, r))
+                   if self._is_key(view, s, r))
         k = min(1.0, outs / max(1.0, unknown_deck_size))
 
         p_safe = 1.0
@@ -849,7 +952,8 @@ class ProbabilisticAgent(HeuristicAgent):
         Overrides the rule-based heuristics with a 1-Ply Stochastic Lookahead.
 
         - Discard Phase: Simulates the EV of the hand *after* dropping every legally discardable card.
-        - Pickup Phase: Simulates the EV of a Full Turn (Pickup + Best Discard).
+        - Pickup Phase: Compares taking the top discard with the expected EV of a
+          stock draw, each followed by the best discard (_pickup_options_ev).
         - May-I Phase: Compares baseline EV against the EV of expanding the hand,
           minus the dynamic expected risk of the blind stock card.
         - Go Down Phase: Compares the EV of waiting with the EV of going down and
@@ -858,6 +962,7 @@ class ProbabilisticAgent(HeuristicAgent):
         Rationale: Converts static rules into dynamic, localized math. The bot
         "feels" the weight of every action by looking exactly one turn into the future.
         """
+        self._facts = None  # the game may have changed since the last decision
         player_idx = view.player_idx
         player = view.me
         hand_tensor = player.private_hand
@@ -898,28 +1003,10 @@ class ProbabilisticAgent(HeuristicAgent):
         # ==========================================
         elif state_id == 'pickup_decision' and discard_top:
             if PickDiscard() in legal:
-                baseline_ev = self._evaluate_hand_state(hand_tensor, view, player_idx)
-
-                # Step 1: Simulate the Pickup
-                hypo_tensor = hand_tensor.copy()
-                suit, rank = int(discard_top.suit), int(discard_top.rank)
-                add_card(hypo_tensor, suit, rank)
-
-                # Step 2: Simulate the Mandatory Discard
-                best_post_discard_ev = -float('inf')
-
-                # Simulate dropping each card the hypothetical hand holds
-                for s, r, _ in faces(hypo_tensor):
-                    post_discard_tensor = hypo_tensor.copy()
-                    remove_card(post_discard_tensor, s, r)
-                    ev = self._evaluate_hand_state(post_discard_tensor, view, player_idx)
-                    if ev > best_post_discard_ev:
-                        best_post_discard_ev = ev
-
-                # Only pick up the discard if it is worth at least 1 penalty point.
-                if best_post_discard_ev > baseline_ev + 1.0:
+                take_ev, stock_ev = self._pickup_options_ev(view, hand_tensor, player_idx,
+                                                            discard_top)
+                if take_ev > stock_ev:
                     return PickDiscard()
-
             return PickStock()
 
         # ==========================================
