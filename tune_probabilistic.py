@@ -7,11 +7,10 @@ setting can be compared game by game with the default setting and with a
 HeuristicAgent in seat 0. Pairing removes most of the luck of the deal.
 
 Examples (4 players, 200 games per setting):
-    # sweep the round-length estimate and the risk weight
-    uv run python tune_probabilistic.py --horizon 7 10.9 15 --risk 0.5 1 1.5
+    # sweep the risk weight
+    uv run python tune_probabilistic.py --risk 0.5 1 1.5
     # tune how cautious the expected-value formula is
-    uv run python tune_probabilistic.py --horizon 25 --threat-scale 0 0.5 1 \
-        --survival-weight 0 0.5 1
+    uv run python tune_probabilistic.py --threat-scale 0 0.5 1 --survival-weight 0 0.5 1
     # compare the expected-value mode with objective-first mode
     uv run python tune_probabilistic.py --focus ev objective --pickup-ratio 1.05 1.2 \
         --may-i-ratio 1.2 2
@@ -34,17 +33,13 @@ from tqdm import tqdm
 from agents import HeuristicAgent, ProbabilisticAgent
 from evaluate_arena import TournamentConfig, _worker_simulate_single_game
 
-DEFAULTS = {'horizon': {3: 14.5, 4: 10.9}, 'risk': 1.0, 'min_horizon': 3,
-            'pickup_ratio': 1.1, 'may_i_ratio': 1.5, 'threat_scale': 1.0, 'survival_weight': 1.0}
+DEFAULTS = {'risk': 1.0, 'pickup_ratio': 1.1, 'may_i_ratio': 1.5, 'threat_scale': 1.0, 'survival_weight': 1.0}
 CONTROL = 'Heuristic (control)'
 
 
 def _settings(players, args):
     """Every combination of the requested values, as (label, ProbabilisticAgent kwargs)."""
-    horizon_arg = 'expected_horizon_3p' if players == 3 else 'expected_horizon_4p'
-    horizons = args.horizon or [DEFAULTS['horizon'][players]]
     risks = args.risk or [DEFAULTS['risk']]
-    floors = args.min_horizon or [DEFAULTS['min_horizon']]
     threats = args.threat_scale or [DEFAULTS['threat_scale']]
     survivals = args.survival_weight or [DEFAULTS['survival_weight']]
     tag_maths = bool(args.threat_scale or args.survival_weight)
@@ -55,11 +50,10 @@ def _settings(players, args):
         else:
             ratios = itertools.product(args.pickup_ratio or [DEFAULTS['pickup_ratio']],
                                        args.may_i_ratio or [DEFAULTS['may_i_ratio']])
-        for horizon, risk, floor, threat, survival, (pickup, may_i) in itertools.product(
-                horizons, risks, floors, threats, survivals, list(ratios)):
-            kwargs = {horizon_arg: horizon, 'risk_weight': risk, 'min_horizon': floor,
-                      'threat_scale': threat, 'survival_weight': survival}
-            label = f"{focus} horizon={horizon:g} min={floor:g} risk={risk:g}"
+        for risk, threat, survival, (pickup, may_i) in itertools.product(
+                risks, threats, survivals, list(ratios)):
+            kwargs = {'risk_weight': risk, 'threat_scale': threat, 'survival_weight': survival}
+            label = f"{focus} risk={risk:g}"
             if tag_maths:
                 label += f" threat={threat:g} survival={survival:g}"
             if focus == 'objective':
@@ -93,10 +87,7 @@ def main():
     parser.add_argument('--games', type=int, default=200, help='Games per setting.')
     parser.add_argument('--seed', type=int, default=1000,
                         help='First game seed; games use seed, seed+1, ...')
-    parser.add_argument('--horizon', type=float, nargs='+',
-                        help='Expected round length in circuits (for this player count).')
     parser.add_argument('--risk', type=float, nargs='+', help='risk_weight values.')
-    parser.add_argument('--min-horizon', type=float, nargs='+', help='min_horizon values.')
     parser.add_argument('--threat-scale', type=float, nargs='+', help='threat_scale values.')
     parser.add_argument('--survival-weight', type=float, nargs='+',
                         help='survival_weight values.')
@@ -107,14 +98,13 @@ def main():
     parser.add_argument('--may-i-ratio', type=float, nargs='+',
                         help='Objective-first: may_i_ratio values.')
     parser.add_argument('--compare-to', help='Also compare every setting, game by game, with '
-                        'this setting label (e.g. "ev horizon=25 min=3 risk=1").')
+                        'this setting label (e.g. "ev risk=1").')
     parser.add_argument('--out', help='Optional CSV file for the summary.')
     args = parser.parse_args()
 
     players = args.players
     seeds = range(args.seed, args.seed + args.games)
-    baseline = (f"ev horizon={DEFAULTS['horizon'][players]:g} min={DEFAULTS['min_horizon']:g} "
-                f"risk={DEFAULTS['risk']:g}")
+    baseline = f"ev risk={DEFAULTS['risk']:g}"
     settings = {baseline: {}, **_settings(players, args)}
 
     opponents = [HeuristicAgent(random_seed=100 * (i + 1)) for i in range(1, players)]

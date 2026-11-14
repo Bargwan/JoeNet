@@ -131,7 +131,7 @@ The gaps between them answer the question:
 
 The `BayesianAgent` is expected to beat the `ProbabilisticAgent`, and with this design any difference is due to the belief alone.
 
-### Calibration of today's odds (stage 2, first step)
+### Calibration of the horizon model (stage 2, first step)
 400 games (seeds 60000–60399), a `ProbabilisticAgent` (horizon 25) against three `HeuristicAgent`s. At the start of each of its turns, while it didn't yet hold the objective, its $p_{win}$ was logged (25,472 predictions). Each was compared with whether it went on to hold the objective that round.
 
 | | Average predicted $p_{win}$ | Actually completed | AUC |
@@ -150,66 +150,35 @@ The `BayesianAgent` is expected to beat the `ProbabilisticAgent`, and with this 
   | May-I discard | 21% | 61% |
   | May-I's stock card | 6% | 19% |
 
-  Discards supplied over half of them, and today's model counts only the stock. The horizon has been standing in for the discard routes.
+  Discards supplied over half of them, and the horizon model counted only the stock. The horizon had been standing in for the discard routes.
 
-### The availability model (proposed formulas)
+### The availability model (built: stage 2)
+The formulas are in `probabilistic_agent_theory.md`, Section 2. In outline:
+* **How long the round lasts:** a table measured from games, $P(k)$, replaces the horizon. There is no optimism setting.
+* **Chances per turn,** by four routes: the upstream discard, a stock draw, other opponents' discards via May-I (if the active player declines them and no one ahead calls), and each May-I's own stock card. Each opponent's discard is weighted by $\kappa_j(c)$, how likely they are to let card $c$ go. **This is where the beliefs differ:** counting-only $\kappa = 1$ (a random unseen card); truth, near 0 for cards that fit their partial melds; inferred, in between.
+* **Every meld counts.** The chance of completing the objective counts every run and set the cards held or arriving could make, not one planned meld per requirement:
+$$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 
-**Notation**
-* $c$: one card the agent needs (suit and rank). $a(c)$: its copies the agent could still get (unseen, or the top discard).
-* $e_\ell(c)$: the belief tensor's expected copies of $c$ in layer $\ell$ (an opponent $j$, or the stock). $h_j$: opponent $j$'s hand size. $S$: the stock size.
-* $k$: how many more turns the agent gets before the round ends. $M$: May-Is it has left this round (0 once down).
+**One change from the proposal.** As first proposed, each requirement was met by one planned meld, with its chance from its own missing cards. The calibration check showed that was still far too pessimistic (predicted 21%, actual 53%): players switch to whichever melds come together. Counting every meld fixed it.
 
-**1. How long the round lasts.** $P(k)$, the chance the agent gets exactly $k$ more turns, is read from a table measured from simulated games, by round and circuits already played (and later by how many opponents are down). This replaces the horizon: there is no optimism setting.
+**Results** (`probabilistic_agent_theory.md`, Section 6):
+* **Calibration:** predicted 52%, actual 53%; Brier 0.190 (horizon model: 0.274); AUC 0.78 (0.74).
+* **Play:** 43.6 ± 11.0 points per game better than the horizon model at its best setting, and a game win of 37.5% (control 25.5%), with no settings tuned.
+* **Speed:** about 4 times slower (6.2 s per game against 1.6 s, one process).
 
-**2. Chances per turn.** In each turn, the agent gets a chance at $c$ from four routes:
-
-* **Upstream discard.** The upstream player $u$ discards one of their $h_u + 1$ cards (hand plus draw). The chance it is $c$:
-$$q_{up}(c) = \frac{w_u(c)}{\sum_{c'} w_u(c')}, \qquad w_j(c) = \big(e_j(c) + \tfrac{e_{stock}(c)}{S}\big)\,\kappa_j(c)$$
-$\kappa_j(c)$ is how disposable $c$ is to opponent $j$ (Section 4, *Three beliefs*). Counting-only: $\kappa = 1$, so the discard is a random unseen card. Truth: near 0 if $c$ fits $j$'s partial melds, otherwise 1. Inferred: in between. The agent is the active player for this discard, so no one can intercept it.
-* **Stock draw.** Taken when the upstream discard isn't wanted:
-$$q_{stock}(c) = \Big(1 - \sum_{c' \text{ needed}} q_{up}(c')\Big)\,\frac{e_{stock}(c)}{S}$$
-With the truth belief, $e_{stock}$ is exact but the order is unknown, so the formula is the same.
-* **May-I discard**, from each other opponent $j$ (whose discard the agent doesn't receive as the active player). Only while $M > 0$:
-$$q_{may}(c) = \sum_{j \ne u} q_j(c)\,(1 - \alpha_{j+1}(c)) \prod_{m \text{ before the agent}} (1 - \beta_m(c))$$
-$q_j(c)$: as $q_{up}$, for opponent $j$. $\alpha_{j+1}(c)$: the chance the active player (the one after $j$) takes it. $\beta_m(c)$: the chance a player ahead of the agent in the May-I queue calls for it. Counting-only: $\alpha$, $\beta$ are the measured average rates. Truth or inferred: higher if $c$ fits that player's melds.
-* **The May-I's stock card.** Each May-I also draws a blind stock card, which may be one the agent needs: one more stock chance, $e_{stock}(c)/S$, for each expected May-I.
-
-$$q(c) = q_{up}(c) + q_{stock}(c) + q_{may}(c) + q_{may\,stock}(c)$$
-
-**3. Over $k$ turns.** Each copy of $c$ is taken to arrive independently, with
-$$\pi_k(c) = 1 - \exp\!\Big(-\frac{k\,q(c)}{a(c)}\Big)$$
-per copy (a Poisson approximation: chances are small and spread over many turns).
-* **Run:** every missing card: $P_k(\text{run}) = \prod_{c\ \text{missing}} \big(1 - (1 - \pi_k(c))^{a(c)}\big)$.
-* **Set:** at least $d$ more copies of the rank, from the copies in every suit (exact, by summing over which copies arrive).
-* **Turn budget:** the agent gains at most one card per turn plus one per May-I, so if the objective's melds need more than $k + M$ cards in total, $P_k = 0$.
-
-**4. The chance of completing the objective.** The objective's melds share the same $k$, so:
-$$p_{win} = \sum_k P(k) \prod_{\text{chosen melds}} P_k(\text{meld})$$
-The melds are chosen greedily as today (`probabilistic_agent_theory.md`, Section 2.4). The rest of the EV formula is unchanged.
-
-**Parameters**, all measured from simulated games for the counting-only version:
-* the round-length table $P(k)$;
-* $\alpha$: how often an active player takes the top discard;
-* $\beta$: how often an eligible player calls May-I;
-* how often the agent itself calls May-I (for the May-I stock card).
-
-**What it replaces:** the horizon (`expected_horizon_3p/4p`, `min_horizon`), and the May-I's "+1 draw" offset (the extra card is now the May-I's own stock card).
-
-**Tests before it is kept:**
-1. **Calibration:** run the check above. Predicted $p_{win}$ should match the actual rate in every band without any optimism setting, and its AUC should beat 0.75.
-2. **Play:** matched deals against the current `ProbabilisticAgent` (horizon 25).
+**Parameters,** measured from games (`measure_availability.py`, saved in `availability_params.json`): the turns-left table, by players, round and circuit; how often an active player takes the top discard ($\alpha$: 18–37% by round); and how often an eligible player calls May-I ($\beta$: 6–37%, highest in the sets rounds). They were measured with the horizon-based agent in seat 0 and could be measured again now.
 
 **Known simplifications:**
 * the chances per turn are treated as fixed for the rest of the round;
 * the stock is never rebuilt;
-* cards count as independent (apart from the turn budget);
-* the meld choice stays greedy.
+* cards arrive independently, and sets and runs are independent (apart from the turn budget);
+* the plan that decides which cards are deadwood is still greedy.
 
 ### Rules for the experiments
 * **The truth view is for experiments only.** It needs a privileged view of the game that no agent in a real game (the planned Godot game) may use.
 * **The stock's order stays unknown.** An agent that also knew it would set an absolute ceiling, but no inference could reach it, so it says little about what the `BayesianAgent` could achieve.
-* **Tune each version's horizon before comparing.** The horizon (`probabilistic_agent_theory.md`, Section 2.1) is an optimism dial that absorbs the odds model's errors, and better information changes how much optimism pays.
-* **The tuned horizon is also a check.** Today's best horizon (25 circuits) is more than double the real average round (10.9), most likely because the odds model ignores the agent's other chances of getting a card (discards it could take, May-Is). The availability model counts those directly, so if it is right, the best horizon should fall back towards the real number of turns left.
+* **Tune each version's settings before comparing.** Settings such as the threat and survival weights absorb a model's errors, and better information may change which values play best.
+* **Calibration is a check on each belief.** With the availability model, a better belief should give better-calibrated and better-ranked predictions (Brier and AUC), as well as better play.
 * **Opponents shape the answer.** All of this is measured against `HeuristicAgent`s, which play like people (Section 6), so information may be worth more or less against other opponents.
 
 ---
@@ -221,7 +190,7 @@ The melds are chosen greedily as today (`probabilistic_agent_theory.md`, Section
    **It doesn't change any probability, by design.** With unseen cards spread evenly, the stock is a random selection of the unseen cards, so drawing from the stock has exactly the same odds as drawing from all unseen cards. The only exceptions are stock rebuilds: a player who remembers the buried discards knows what a rebuilt stock contains. That needs the event log in stage 4.
 
    It is recomputed from the `PlayerView` at each decision.
-2. **Availability model** (Section 4): $p_{win}$ from where each needed card is, inside the EV formula. Run with the counting-only belief, it becomes the `ProbabilisticAgent`; it is measured against the current one on matched deals, with the horizon re-tuned.
+2. **Availability model** (done: `availability.py`, Section 4): $p_{win}$ from where each needed card is, inside the EV formula. With the counting-only belief it is now the `ProbabilisticAgent`'s only $p_{win}$; the horizon is gone.
 3. **Truth view and `OpenHandAgent`:** a privileged, experiment-only view that fills the belief tensor with the real hands and the stock's contents. Measuring it against stage 2 gives the most that awareness can be worth. **Decision point:** if the gap is small, stop here rather than build the inference.
 4. **Likelihood updates (`BayesianAgent`):** a public event log in the game (who picked up or discarded what, and when), the likelihood matrices from Section 2, first measured from games, then tuned, and rebalancing. Measured against stages 2 and 3.
 5. **New decisions:** threat from each opponent's layer, and defensive table play (Section 3, *Placing Key Cards*).

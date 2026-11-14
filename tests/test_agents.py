@@ -437,32 +437,6 @@ class TestHeuristicGoDownChoice(unittest.TestCase):
         self.assertGreater(len(chosen), 1)
 
 
-class TestSeedAllocation(unittest.TestCase):
-    """p_win: the chance of completing the objective from the hand's partial melds."""
-
-    def test_a_card_set_aside_for_one_meld_is_not_drawable_for_the_next(self):
-        """
-        Round 2 ([3, 4]): the 7s complete the set, and the run 5-8 of Spades
-        needs the 7 of Spades. The agent holds one 7 of Spades (in the set), so
-        only one copy can still be drawn, not two.
-        """
-        from agents import ProbabilisticAgent, _chance_of_each
-        spades = [Card(Suit.SPADES, r) for r in (Rank.FIVE, Rank.SIX, Rank.EIGHT)]
-        sevens = [Card(s, Rank.SEVEN) for s in (Suit.SPADES, Suit.HEARTS, Suit.DIAMONDS)]
-        ctx = ctx_with_hand(spades + sevens, round_idx=1)
-        view = PlayerView(ctx, 0)
-        agent = ProbabilisticAgent(random_seed=0)
-        agent._facts = None
-        hand = view.me.private_hand
-        p_win, _ = agent._find_best_seed_allocation(hand, 1, 1, view, 0)
-
-        available = agent._get_available_tensor(view, hand, 0)
-        self.assertEqual(available[Suit.SPADES, Rank.SEVEN], 1)
-        unknown = int(available[:, :13].sum())
-        draws = min(int(agent._remaining_draws(view)), unknown)
-        self.assertAlmostEqual(p_win, _chance_of_each((1,), unknown, draws))
-
-
 class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
     """ProbabilisticAgent(objective_first=True) chases the objective until it holds it."""
 
@@ -484,8 +458,10 @@ class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
         self.assertEqual(action, Discard(Suit.CLUBS, Rank.ACE))
 
     def test_picks_up_a_card_that_builds_towards_the_objective(self):
+        # The pair of 9s raises the chance of a second set by about 3% (any rank
+        # could still make it), so take it when any gain of 2% is enough
         ctx = ctx_with_hand(self.HAND, discard_top=Card(Suit.HEARTS, Rank.NINE))
-        action = self.agent().select_action('pickup_decision', PlayerView(ctx, 0),
+        action = self.agent(pickup_ratio=1.02).select_action('pickup_decision', PlayerView(ctx, 0),
                                             [PickStock(), PickDiscard()])
         self.assertEqual(action, PickDiscard())
 
@@ -518,41 +494,6 @@ class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
 
 class TestProbabilisticAgentMaths(unittest.TestCase):
     """The ProbabilisticAgent's probability and bookkeeping calculations."""
-
-    @staticmethod
-    def brute_force(hits_needed, deck, draws):
-        """Exact chance by enumerating every set of `draws` cards from `deck`."""
-        import itertools
-        hands = list(itertools.combinations(range(len(deck)), draws))
-        return sum(hits_needed([deck[i] for i in hand]) for hand in hands) / len(hands)
-
-    def test_chance_of_copies_matches_enumeration(self):
-        from agents import ProbabilisticAgent
-        # 9 unseen cards, 2 of them wanted; need both within 4 draws
-        deck = ['want', 'want'] + ['other'] * 7
-        exact = self.brute_force(lambda hand: hand.count('want') >= 2, deck, 4)
-        self.assertAlmostEqual(ProbabilisticAgent._chance_of_copies(2, 2, 9, 4), exact)
-
-    def test_chance_of_each_matches_enumeration(self):
-        from agents import ProbabilisticAgent
-        # A run missing two cards: one copy of 'a' left and two of 'b', among 8 unseen cards
-        deck = ['a', 'b', 'b'] + ['other'] * 5
-        exact = self.brute_force(lambda hand: 'a' in hand and 'b' in hand, deck, 3)
-        self.assertAlmostEqual(ProbabilisticAgent._chance_of_each([1, 2], 8, 3), exact)
-
-    def test_needing_several_cards_is_harder_than_each_alone(self):
-        from agents import ProbabilisticAgent
-        each_alone = (ProbabilisticAgent._chance_of_copies(1, 2, 40, 5)
-                      * ProbabilisticAgent._chance_of_copies(1, 2, 40, 5)
-                      * ProbabilisticAgent._chance_of_copies(1, 2, 40, 5))
-        self.assertLess(ProbabilisticAgent._chance_of_each([2, 2, 2], 40, 5), each_alone)
-
-    def test_remaining_draws_never_fall_below_the_minimum(self):
-        from agents import ProbabilisticAgent
-        ctx = GameContext(num_players=4)
-        ctx.turns_this_round = 4 * 50  # far past the expected round length
-        agent = ProbabilisticAgent(min_horizon=4)
-        self.assertEqual(agent._remaining_draws(PlayerView(ctx, 0)), 4)
 
     def test_cards_an_opponent_laid_are_not_also_counted_as_held(self):
         from agents import ProbabilisticAgent

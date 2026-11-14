@@ -14,7 +14,7 @@ This document describes the **current** formulas and, where they changed, the **
 | :--- | :--- |
 | $N$ | Number of opponents. |
 | $U$ | Unseen cards: two of every card, minus the table, buried discards, the agent's hand and cards opponents are known to hold. |
-| $H$ | Draws expected to remain this round (Section 2.1). |
+| $P(k)$ | Chance the agent gets exactly $k$ more turns this round (Section 2.1). |
 | $p_{win}$ | Chance of completing the round objective (1 once down). |
 | $p_{lose}$ | Chance that an opponent goes out on their next turn. |
 | $p_{out}$ | Chance of going out. |
@@ -34,39 +34,39 @@ For each opponent: cards picked up (including May-Is), minus cards they have sin
 
 ## 2. Probability Engines
 
-### 2.1 Remaining draws (`_remaining_draws`)
-$$H = \max(\text{min\_horizon},\ \text{expected round length} - \text{circuits played}) + \text{offset}$$
-The expected round length is `expected_horizon_3p` or `expected_horizon_4p` circuits. The offset is +1 when evaluating a May-I (the extra card arrives without using a turn).
+$p_{win}$ comes from the **availability model** (`availability.py`): how likely each card the agent needs is to reach it, by every route, before the round ends, and how likely the cards held and arriving are to make the objective's melds. Its design and the evidence for it are in `bayesian_agent_theory.md`, Section 4; there it is the decision method shared by the `ProbabilisticAgent`, `OpenHandAgent` and `BayesianAgent`, which differ only in their belief about where the cards are. The `ProbabilisticAgent` uses the counting-only belief (`belief_state.py`).
 
-* **Previous (L2):** $H = \max(1,\ \text{expected} - \text{circuits} + \text{offset})$. Once a round outlasted the estimate, the agent assumed one draw remained, so every unfinished meld looked nearly hopeless.
+### 2.1 How long the round lasts (`turns_left`)
+$P(k)$, the chance of exactly $k$ more turns this round, is read from a table measured from simulated games (`measure_availability.py`, saved in `availability_params.json`), by number of players, round and circuits already played. There is no optimism setting.
 
-**Constraint:** this is the agent's most important setting and the least principled one. "Round length" is really a dial for how optimistic the agent is about completing melds. The measured average round length (10.9 circuits with 4 players) plays worse than 25, because a longer horizon makes the agent keep building rather than panic.
+### 2.2 The chance of getting each card (`Availability`)
+In each turn, a card $c$ the agent needs can arrive by four routes. With $e_\ell(c)$ the belief's expected copies of $c$ in place $\ell$ and $S$ the stock size:
+* **Upstream discard.** The player before the agent discards one of their hand plus their draw; the agent sees it first. The chance it is $c$:
+$$q_{up}(c) = \frac{w_u(c)}{\sum_{c'} w_u(c')}, \qquad w_j(c) = \Big(e_j(c) + \frac{e_{stock}(c)}{S}\Big)\,\kappa_j(c)$$
+$\kappa_j(c)$ is how likely opponent $j$ is to let $c$ go. With the counting-only belief nothing is known of their targets, so $\kappa = 1$ and the discard is a random unseen card. Cards an opponent is known to hold (picked up, not discarded or laid) are not counted as discardable.
+* **Stock draw,** when the upstream discard isn't one it wants: $q_{stock}(c) = \big(1 - \sum_{c' \text{ wanted}} q_{up}(c')\big)\, e_{stock}(c)/S$.
+* **May-I discard,** from each other opponent $j$, while the agent isn't down and has May-Is left: $q_j(c)$ (as for $q_{up}$) times the chance the active player declines it ($1 - \alpha$) and each eligible player ahead of the agent in the May-I queue passes ($1 - \beta$ each). $\alpha$ and $\beta$ are measured rates, by round.
+* **The May-I's stock card:** each May-I also draws a blind stock card, which may be one it needs.
 
-### 2.2 Drawing copies of one card (`_chance_of_copies`)
-For a set needing $d$ more cards of a rank with $a$ copies unseen, the exact hypergeometric chance that $H$ draws from $U$ include at least $d$ of them:
-$$P = 1 - \sum_{k=0}^{d-1} \frac{\binom{a}{k}\binom{U-a}{H-k}}{\binom{U}{H}}$$
+Over $k$ turns, the expected copies of $c$ to arrive are $R_k(c) = k\,(q_{up} + q_{stock}) + m_k\,(q_{may} + \text{its stock card})$, where $m_k$ stops the May-I chances once the agent's May-Is run out. Each copy arrives independently with chance $\pi_k(c) = 1 - e^{-R_k(c)/a(c)}$, where $a(c)$ is the copies still to be had. A card the hand under evaluation gains in a look-ahead is no longer to be had, and one it drops goes to the discard pile, so it doesn't become available again.
 
-* **Previous (L3):** the binomial approximation, drawing with replacement:
-$$P = 1 - \sum_{k=0}^{d-1} \binom{H}{k} p^k (1-p)^{H-k}, \qquad p = a/U$$
+### 2.3 Completing the objective (`_allocate_seeds`)
+Players switch to whichever melds come together, so **every meld the cards could make counts**, not one planned meld per requirement:
+* **Runs:** in each suit, the number of separate 4-card runs among the cards held or arriving (each present independently), worked out exactly position by position; the suits are then combined.
+* **Sets:** for each rank, the chance of holding at least 3 copies; the ranks are then combined.
 
-### 2.3 Drawing one of each card (`_chance_of_each`)
-For a run missing cards $1..m$ with $a_1..a_m$ copies unseen, the chance that the same $H$ draws include at least one of each (inclusion–exclusion over the cards that could be missed):
-$$P = \sum_{S \subseteq \{1..m\}} (-1)^{|S|} \frac{\binom{U - \sum_{i \in S} a_i}{H}}{\binom{U}{H}}$$
+$$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
+Sets and runs are treated as independent (slightly optimistic, as they can't share a card). $P_k$ is 0 for any $k$ too short to gain the cards the plan below still needs: one card per turn, plus two per May-I.
 
-* **Previous (L3):** each missing card was treated independently, $P = \prod_i P_i$, using 2.2 with $d=1$. This ignores that the same $H$ draws must cover every gap.
+**The plan** (which cards are meant for melds, so the rest is deadwood, $D$) is chosen greedily: the seed (partial meld) with the best average chance over the turns left, its cards set aside, and so on until the objective's melds are covered. The copies still to be had are counted from the whole hand, so a card set aside for one meld isn't drawable for the next.
 
-**Note (both 2.2 and 2.3):** the draws are treated as coming from all unseen cards, although many are in opponents' hands. That gives the right odds: if nothing is known about where unseen cards are, the stock is a random selection of them, so drawing from it has the same odds as drawing from all of them, one card per turn or all at once. The unseen cards come from the counting-only `BeliefState` (`belief_state.py`). The odds would become more accurate only by inferring where cards are from opponents' choices (the Bayesian step, `bayesian_agent_theory.md`). They ignore discards the agent could take, and opponents taking cards it needs.
+A May-I is evaluated with one extra turn: its blind stock card is one more chance.
 
-### 2.4 Completing the objective (`_find_best_seed_allocation`)
-Every partial meld in the hand (a "seed") is scored with 2.2 or 2.3:
-* **Set seed:** each rank held, needing $\max(0, 3 - \text{held})$ more.
-* **Run seed:** each 4-card window of a suit with at least one card held, needing the missing positions.
-
-The best seed is chosen greedily, its cards are set aside, and this repeats until the objective's melds are covered:
-$$p_{win} = \prod_{\text{chosen seeds}} P_{seed} \times 0.01^{\text{melds with no seed}}$$
-(Greedy, so not guaranteed to find the best combination. Unchanged from the previous version.)
-
-The copies still drawable are counted from the whole hand, so a card set aside for one meld is still held and doesn't count as drawable for the next. Previously they were counted from what was left of the hand, so with 7♠ 7♥ 7♦ and 5♠ 6♠ 8♠, the run 5–8♠ saw two 7♠ to draw instead of one. The fix played 5.2 ± 9.0 points per game worse (800 matched deals, not significant), most likely because it removed a little hidden optimism; the horizon is to be re-tuned (Section 2.1).
+### 2.4 Previous: the horizon model (commit `350d24d` and earlier)
+* **Draws left:** $H = \max(\text{min\_horizon},\ \text{expected round length} - \text{circuits played})$, with the round length a setting (`expected_horizon_3p/4p`).
+* **Odds:** each card drawn from all unseen cards over $H$ draws (hypergeometric, and inclusion–exclusion for runs). Only stock draws counted.
+* **Melds:** one planned seed per requirement, chosen greedily, $p_{win} = \prod P_{seed} \times 0.01^{\text{melds with no seed}}$.
+* **Its problem:** far too pessimistic (Section 6). Its best horizon, 25 circuits, was more than double the real average round (10.9 with 4 players): an optimism dial standing in for the discard routes and the flexibility of melds. A rescaling couldn't fix the shape of the error.
 
 ### 2.5 Opponent threat (`_calculate_avalanche_threat`)
 Let $k$ be the share of unseen cards that are Key Cards (could be placed on the table now).
@@ -160,19 +160,42 @@ Once it holds the objective (or is down) it uses the EV logic above.
 
 | Setting | Default | Meaning |
 | :--- | :--- | :--- |
-| `expected_horizon_3p`, `expected_horizon_4p` | 14.5, 10.9 | Expected round length in circuits. Best found: about 25 (4 players). |
-| `min_horizon` | 3 | Fewest draws ever assumed to remain. |
 | `risk_weight` | 1.0 | Caution: weight on the agent's own penalty. |
 | `undown_threat` | 0.02 | Per-turn threat from an opponent who isn't down. |
 | `threat_scale` ($\theta$) | 1.0 | Multiplies the threat from a down opponent (0 = only an empty hand is a threat). |
 | `survival_weight` ($\sigma$) | 1.0 | Share of the deadwood turns the agent must survive to go out (0 = completing the objective counts as going out). |
 | `objective_first`, `pickup_ratio`, `may_i_ratio` | off, 1.1, 1.5 | Objective-first mode. |
 
-`tune_probabilistic.py` sweeps these settings on matched deals against `HeuristicAgent`s.
+`tune_probabilistic.py` sweeps these settings on matched deals against `HeuristicAgent`s. The availability model's parameters are measured, not tuned (`measure_availability.py`).
 
 ---
 
 ## 6. Evidence so far (4 players, matched deals, point difference: lower is better)
+
+### The availability model
+**Calibration** (400 games, seeds 60000–60399; the parameters were measured on seeds 70000 on). At the start of each of the agent's turns, while it didn't yet hold the objective, its $p_{win}$ was compared with whether it went on to hold the objective that round (25,472 predictions):
+
+| Model | Average predicted | Actually completed | Brier (lower is better) | AUC |
+| :--- | :--- | :--- | :--- | :--- |
+| Horizon model, horizon 10.9 | 8.5% | 53% | 0.424 | 0.75 |
+| Horizon model, horizon 25 | 31.6% | 53% | 0.274 | 0.74 |
+| Availability model, planned melds only | 21% | 53% | 0.317 | 0.74 |
+| **Availability model, any meld** | **52%** | **53%** | **0.190** | **0.78** |
+
+In every band from 20% to 80% the actual rate is within 5 points of the prediction; by stage of the round within 4 points, and by round within 10. (AUC: the chance a hand that went on to complete was rated above one that didn't.)
+
+**Play** (800 games, seeds 52000–52799, against the horizon model at horizon 25):
+
+| Seat 0 | Game win | vs HeuristicAgent | vs horizon model |
+| :--- | :--- | :--- | :--- |
+| HeuristicAgent (control) | 25.5% | 0 | |
+| Horizon model, horizon 25 | 23.1% | −9.6 ± 12.1 | 0 |
+| **Availability model** | **37.5%** | **−53.2 ± 11.7** | **−43.6 ± 11.0** |
+
+Nothing was tuned for this: the threat and survival settings are still at their defaults, which were chosen with the horizon model.
+
+### Earlier results (horizon model)
+The results below were all with the horizon model, so they describe settings tuned around its errors and need re-running with the availability model.
 
 **Head-to-head** (800 games each, seeds 5000–5799). Each row's score against the HeuristicAgent:
 
@@ -208,7 +231,7 @@ Once it holds the objective (or is down) it uses the EV logic above.
 * **Best: $\theta = 0$, $\sigma = 1$.** That is 23.4 ± 5.8 points per game better than the current agent, and level with the previous maths. In other words, ignore the threat from down opponents (until one has an empty hand), but keep the honest going-out reward.
 * **$\sigma = 0$ is bad at every threat level**, for the reason given in 2.6.
 * **Any threat from down opponents hurts.** Even $\theta = 0.25$ loses most of the gain. The threat estimate is not just too high; reacting to it at all makes the agent worse. Most likely, the reaction is too defensive: the agent breaks up melds to dump points, or holds back from going down, when opponents are less dangerous than the estimate says.
-* **Still to do:** confirm on new seeds, then re-tune the horizon with $\theta = 0$.
+* **Still to do:** re-run with the availability model.
 
 ### Objective-first results (400 games, horizon sweep)
 * Best: horizon 15, pickup 1.05, May-I 1.2. About level with EV mode at horizon 25.

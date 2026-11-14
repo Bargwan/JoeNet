@@ -22,6 +22,8 @@ JoeNet builds computer players for **Joe**, a multiplayer imperfect-information 
 | `game_context.py` | `GameContext`: the full game state and every rule that changes it. |
 | `player_view.py` | `PlayerView`: what one player may know; what agents receive (Section 7). |
 | `belief_state.py` | `BeliefState`: the counting-only belief tensor (where one player believes every card is), used by `ProbabilisticAgent` and the planned `BayesianAgent`. |
+| `availability.py` | The availability model: the chance of completing the objective from where each needed card is (used by `ProbabilisticAgent`). |
+| `measure_availability.py` | Measures the availability model's parameters from games, into `availability_params.json`. |
 | `actions.py` | The action types a player can take (Section 5). |
 | `engine_driver.py` | `EngineDriver`: plays a game with action objects on either engine. |
 | `engine.py` | The turn flow as a `python-statemachine` state machine (readable reference). |
@@ -189,7 +191,7 @@ Rule-based play meant to resemble a basic human player:
 * **Discard:** a decision tree: keep cards in completed melds, then Key Cards (once the objective is held); while building, discard duplicates first (when only runs are needed), then the card furthest from a meld that can still be finished (judged only from the table and its own hand; a run is kept ahead of a set at the same distance); among those, the highest-penalty card, at random if several tie. It never takes a discard the tree wouldn't keep, and never discards the card it just took.
 
 ### 7.3 `ProbabilisticAgent`
-Chooses pickups, May-Is, going down and discards by expected value in penalty points. It uses exact draw probabilities over the turns expected to remain, the chance of going out (completing the objective, then shedding deadwood), and each opponent's chance of going out first. Table play is inherited from `HeuristicAgent`. An `objective_first` mode chases the objective before weighing points. See [`probabilistic_agent_theory.md`](probabilistic_agent_theory.md) for the formulas and settings.
+Chooses pickups, May-Is, going down and discards by expected value in penalty points. It uses the availability model (`availability.py`) for the chance of completing the objective: every route a card can arrive by, how long the round is likely to last, and every meld the cards could make. It also uses the chance of going out (completing the objective, then shedding deadwood), and each opponent's chance of going out first. Table play is inherited from `HeuristicAgent`. An `objective_first` mode chases the objective before weighing points. See [`probabilistic_agent_theory.md`](probabilistic_agent_theory.md) for the formulas and settings.
 
 ### 7.4 `BayesianAgent` (planned)
 Not implemented yet; see [`bayesian_agent_theory.md`](bayesian_agent_theory.md) for the full design and open questions. In outline:
@@ -225,5 +227,5 @@ Agent 0 (the challenger) plays against `HeuristicAgent`s over full 7-round games
 * **Test-driven changes:** write or update the test that describes the intended behaviour before changing the code.
 * **Engine parity:** the two engines must play identical games (`tests/test_engine_parity.py`, `tests/test_engine_driver.py`).
 * **Behaviour-preserving refactors:** when a change should not alter play, compare fixed-seed full games before and after; they must be identical.
-* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_belief_state.py` (belief tensor conservation), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
+* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_belief_state.py` (belief tensor conservation), `test_availability.py` (availability model), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
 * **Portability:** keep the engine deterministic for a given random seed, and express new decisions as action types, so the Godot implementation can follow the same specification and reuse the test scenarios.
