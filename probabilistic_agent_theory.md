@@ -55,7 +55,7 @@ $$P = \sum_{S \subseteq \{1..m\}} (-1)^{|S|} \frac{\binom{U - \sum_{i \in S} a_i
 
 * **Previous (L3):** each missing card was treated independently, $P = \prod_i P_i$, using 2.2 with $d=1$. This ignores that the same $H$ draws must cover every gap.
 
-**Constraint (both 2.2 and 2.3):** every draw is assumed to come from all unseen cards, but many unseen cards are in opponents' hands and will never be drawn. The agent also only draws one card per turn, not $H$ cards at once from a fixed pool. These are the gaps the planned `BeliefState` addresses (see `bayesian_agent_theory.md`).
+**Note (both 2.2 and 2.3):** the draws are treated as coming from all unseen cards, although many are in opponents' hands. That gives the right odds: if nothing is known about where unseen cards are, the stock is a random selection of them, so drawing from it has the same odds as drawing from all of them, one card per turn or all at once. The unseen cards come from the counting-only `BeliefState` (`belief_state.py`). The odds would become more accurate only by inferring where cards are from opponents' choices (the Bayesian step, `bayesian_agent_theory.md`). They ignore discards the agent could take, and opponents taking cards it needs.
 
 ### 2.4 Completing the objective (`_find_best_seed_allocation`)
 Every partial meld in the hand (a "seed") is scored with 2.2 or 2.3:

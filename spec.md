@@ -21,6 +21,7 @@ JoeNet builds computer players for **Joe**, a multiplayer imperfect-information 
 | `melds.py` | Meld search: every way a hand can meet an objective (cached). |
 | `game_context.py` | `GameContext`: the full game state and every rule that changes it. |
 | `player_view.py` | `PlayerView`: what one player may know; what agents receive (Section 7). |
+| `belief_state.py` | `BeliefState`: the counting-only belief tensor (where one player believes every card is), used by `ProbabilisticAgent` and the planned `BayesianAgent`. |
 | `actions.py` | The action types a player can take (Section 5). |
 | `engine_driver.py` | `EngineDriver`: plays a game with action objects on either engine. |
 | `engine.py` | The turn flow as a `python-statemachine` state machine (readable reference). |
@@ -192,7 +193,7 @@ Chooses pickups, May-Is, going down and discards by expected value in penalty po
 
 ### 7.4 `BayesianAgent` (planned)
 Not implemented yet; see [`bayesian_agent_theory.md`](bayesian_agent_theory.md) for the full design and open questions. In outline:
-* **Belief tensor:** suits × ranks × (players + stock + discard pile + table). Each cell is the expected number of copies of a card in that place; each card's copies sum to 2 and each player's layer sums to their hand size.
+* **Belief tensor** (counting-only version built: `belief_state.py`): suits × ranks × (players + stock + discard pile + table). Each cell is the expected number of copies of a card in that place; each card's copies sum to 2 and each player's layer sums to their hand size.
 * **Updates:** opponents' pickups and discards update their layers through per-objective likelihood matrices (52 × 52), followed by rebalancing. The matrices are to be tuned by optimisation.
 * **Decisions:** score the 208 possible sets and 44 possible runs by how likely the agent is to complete them, and use that for pickups, discards, May-Is, going down and placing Key Cards (including deciding when to unlock or deny opponents).
 
@@ -224,5 +225,5 @@ Agent 0 (the challenger) plays against `HeuristicAgent`s over full 7-round games
 * **Test-driven changes:** write or update the test that describes the intended behaviour before changing the code.
 * **Engine parity:** the two engines must play identical games (`tests/test_engine_parity.py`, `tests/test_engine_driver.py`).
 * **Behaviour-preserving refactors:** when a change should not alter play, compare fixed-seed full games before and after; they must be identical.
-* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
+* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_belief_state.py` (belief tensor conservation), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
 * **Portability:** keep the engine deterministic for a given random seed, and express new decisions as action types, so the Godot implementation can follow the same specification and reuse the test scenarios.

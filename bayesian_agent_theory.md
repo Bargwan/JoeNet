@@ -96,12 +96,11 @@ Avoid placing a card that unlocks an opponent's hand. In special cases, delibera
 
 ## 4. Staged plan (agreed)
 
-1. **Counting-only `BeliefState`:** the belief tensor and conservation rules, updated only from exact observations, with no likelihood step. Unseen cards stay spread evenly across hidden places, in proportion to each place's size. The `ProbabilisticAgent` reads from it instead of its current "unseen cards" count. This also fixes bookkeeping the `ProbabilisticAgent` gets wrong:
-   * draw chances use the stock layer, not every unseen card;
-   * stock rebuilds;
-   * whether the top discard is available.
+1. **Counting-only `BeliefState`** (done: `belief_state.py`): the belief tensor and conservation rules, built from what has been seen, with no likelihood step. Unseen cards are spread over the opponents' unknown cards and the stock, in proportion to how many unseen cards each holds. This satisfies both conservation rules exactly, so no rebalancing is needed yet. Both rules are checked at every decision of simulated games (`tests/test_belief_state.py`). The `ProbabilisticAgent` now reads its unseen cards and opponents' known cards from it, and plays exactly as before.
 
-   It gives a baseline that shows exactly what the Bayesian updates add.
+   **It doesn't change any probability, by design.** With unseen cards spread evenly, the stock is a random selection of the unseen cards, so drawing from the stock has exactly the same odds as drawing from all unseen cards. The only exceptions are stock rebuilds: a player who remembers the buried discards knows what a rebuilt stock contains. That needs the event log below. The gains come from step 2. This version is the baseline that shows what step 2 adds.
+
+   It is recomputed from the `PlayerView` at each decision. Step 2 needs the order of events (who picked up or discarded what, and when), so it will add a public event log to the game and update the tensor event by event.
 2. **Likelihood updates:** the matrices from Section 2, first measured from games, then tuned.
 3. **New decisions:** hand potential, threat from each opponent's layer, and defensive table play.
 

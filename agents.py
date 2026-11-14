@@ -26,6 +26,7 @@ from actions import (
     Place,
     Wait,
 )
+from belief_state import BeliefState
 from cards import Card, Rank, Suit
 from melds import find_melds, remove_meld
 from player_view import PlayerView
@@ -752,7 +753,7 @@ class ProbabilisticAgent(HeuristicAgent):
         for i, opp in enumerate(view.players):
             if i == player_idx:
                 continue
-            known = self._view_facts(view)['known'][i]
+            known = self._view_facts(view)['belief'].known_held(i)
             known_count = float(np.sum(known[:, :13]))
             if known_count > opp.hand_size:
                 opponents_expected_penalty += opp.hand_size * avg_unknown_card_val
@@ -801,36 +802,23 @@ class ProbabilisticAgent(HeuristicAgent):
 
         return seeds
 
-    def _known_held(self, view, opponent_idx):
-        """Cards an opponent is known to hold: picked up, and not since discarded or laid."""
-        return np.clip(view.player_pickup_counts[opponent_idx].astype(np.int16)
-                       - view.player_discard_counts[opponent_idx]
-                       - view.player_laid_counts[opponent_idx], 0, None)
-
     def _get_available_tensor(self, view, hand_tensor, player_idx):
         """
-        Copies (0-2) of each card not yet accounted for: two of every card, minus
-        the table melds, buried discards, our hand, and cards opponents are known
-        to hold. The top discard and the opponents' unseen cards are counted as
-        available.
+        Copies (0-2) of each card the agent could still get with this hand: the
+        unseen cards plus the top discard (see BeliefState.available).
         """
-        return np.clip(2 - (self._view_facts(view)['accounted'] + hand_tensor), 0, 2)
+        return self._view_facts(view)['belief'].available(hand_tensor)
 
     def _view_facts(self, view):
         """
-        Facts that depend only on the view, not on the hand being evaluated:
-        which cards are Key Cards, each opponent's known cards, and every card
-        accounted for outside our hand. Worked out once per view and reused, since
-        nothing changes while one decision is made (select_action clears it).
+        Facts that depend only on the view, not on the hand being evaluated: the
+        belief tensor (where every card is believed to be) and which cards are Key
+        Cards. Worked out once per view and reused, since nothing changes while one
+        decision is made (select_action clears it).
         """
         facts = self._facts
         if facts is None or facts['view'] is not view:
-            known = {i: self._known_held(view, i)
-                     for i in range(view.num_players) if i != view.player_idx}
-            accounted = view.table_sets.astype(np.int16) + view.table_runs + view.dead_cards
-            for held in known.values():
-                accounted = accounted + held
-            facts = {'view': view, 'known': known, 'accounted': accounted,
+            facts = {'view': view, 'belief': BeliefState(view),
                      'key': [[view.is_key_card(s, r) for r in range(14)] for s in range(4)]}
             self._facts = facts
         return facts
