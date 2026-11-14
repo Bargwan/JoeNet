@@ -985,15 +985,18 @@ class ProbabilisticAgent(HeuristicAgent):
         sets_found = 0
         runs_found = 0
 
+        # Copies still to be drawn, given the whole hand: a card set aside for one
+        # meld is still held, so it doesn't become drawable for the next
+        available = self._get_available_tensor(view, hand_tensor, player_idx).tolist()
+        unknown = sum(sum(row[:13]) for row in available)
+        draws = min(int(expected_draws), unknown)
+
         while sets_found < req_sets or runs_found < req_runs:
             current_seeds = self._parse_all_valid_seeds(working_hand, req_sets - sets_found,
                                                         req_runs - runs_found)
             if not current_seeds:
                 break
 
-            available = self._get_available_tensor(view, working_hand, player_idx).tolist()
-            unknown = sum(sum(row[:13]) for row in available)
-            draws = min(int(expected_draws), unknown)
             for seed in current_seeds:
                 seed['ev'] = self._calculate_seed_probability(seed, available, unknown, draws)
 

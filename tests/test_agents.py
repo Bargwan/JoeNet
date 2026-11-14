@@ -437,6 +437,32 @@ class TestHeuristicGoDownChoice(unittest.TestCase):
         self.assertGreater(len(chosen), 1)
 
 
+class TestSeedAllocation(unittest.TestCase):
+    """p_win: the chance of completing the objective from the hand's partial melds."""
+
+    def test_a_card_set_aside_for_one_meld_is_not_drawable_for_the_next(self):
+        """
+        Round 2 ([3, 4]): the 7s complete the set, and the run 5-8 of Spades
+        needs the 7 of Spades. The agent holds one 7 of Spades (in the set), so
+        only one copy can still be drawn, not two.
+        """
+        from agents import ProbabilisticAgent, _chance_of_each
+        spades = [Card(Suit.SPADES, r) for r in (Rank.FIVE, Rank.SIX, Rank.EIGHT)]
+        sevens = [Card(s, Rank.SEVEN) for s in (Suit.SPADES, Suit.HEARTS, Suit.DIAMONDS)]
+        ctx = ctx_with_hand(spades + sevens, round_idx=1)
+        view = PlayerView(ctx, 0)
+        agent = ProbabilisticAgent(random_seed=0)
+        agent._facts = None
+        hand = view.me.private_hand
+        p_win, _ = agent._find_best_seed_allocation(hand, 1, 1, view, 0)
+
+        available = agent._get_available_tensor(view, hand, 0)
+        self.assertEqual(available[Suit.SPADES, Rank.SEVEN], 1)
+        unknown = int(available[:, :13].sum())
+        draws = min(int(agent._remaining_draws(view)), unknown)
+        self.assertAlmostEqual(p_win, _chance_of_each((1,), unknown, draws))
+
+
 class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
     """ProbabilisticAgent(objective_first=True) chases the objective until it holds it."""
 

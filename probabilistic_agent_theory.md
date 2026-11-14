@@ -66,6 +66,8 @@ The best seed is chosen greedily, its cards are set aside, and this repeats unti
 $$p_{win} = \prod_{\text{chosen seeds}} P_{seed} \times 0.01^{\text{melds with no seed}}$$
 (Greedy, so not guaranteed to find the best combination. Unchanged from the previous version.)
 
+The copies still drawable are counted from the whole hand, so a card set aside for one meld is still held and doesn't count as drawable for the next. Previously they were counted from what was left of the hand, so with 7♠ 7♥ 7♦ and 5♠ 6♠ 8♠, the run 5–8♠ saw two 7♠ to draw instead of one. The fix played 5.2 ± 9.0 points per game worse (800 matched deals, not significant), most likely because it removed a little hidden optimism; the horizon is to be re-tuned (Section 2.1).
+
 ### 2.5 Opponent threat (`_calculate_avalanche_threat`)
 Let $k$ be the share of unseen cards that are Key Cards (could be placed on the table now).
 
