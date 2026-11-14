@@ -263,6 +263,19 @@ class TestBaselineAgents(unittest.TestCase):
                                          ctx.legal_actions(0, 'discard_phase'))
             self.assertEqual(action, Discard(Suit.SPADES, Rank.KING))
 
+    def test_probabilistic_agent_never_discards_the_card_it_just_took(self):
+        """The card taken this turn stays, even when it is the costliest card held."""
+        hand = [Card(Suit.SPADES, Rank.FIVE), Card(Suit.SPADES, Rank.SIX)]
+        taken = Card(Suit.CLUBS, Rank.KING)  # unrelated and expensive: the obvious discard
+        from agents import ProbabilisticAgent
+        ctx = ctx_with_hand(hand, round_idx=2, discard_top=taken)  # [4,4]
+        agent = ProbabilisticAgent(random_seed=0)
+        agent._taken_this_turn = (int(taken.suit), int(taken.rank))  # as if it took it
+        ctx.players[0].receive_cards([ctx.discard_pile.pop()])
+        action = agent.select_action('discard_phase', PlayerView(ctx, 0),
+                                     ctx.legal_actions(0, 'discard_phase'))
+        self.assertNotEqual(action, Discard(Suit.CLUBS, Rank.KING))
+
     def test_heuristic_agent_pickup_refuses_a_card_it_would_discard_straight_away(self):
         """A card that would be the next discard is left, so it isn't passed round the table."""
         hand = [Card(Suit.SPADES, Rank.FIVE), Card(Suit.SPADES, Rank.SIX)]

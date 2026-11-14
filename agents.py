@@ -522,15 +522,17 @@ class ProbabilisticAgent(HeuristicAgent):
                                                    player_idx)
         return p_win
 
-    def _best_discard_for_objective(self, hand_tensor, view, player_idx):
+    def _best_discard_for_objective(self, hand_tensor, view, player_idx, exclude=None):
         """
         (chance, card) for the discard that keeps the best chance of completing
-        the objective; among equal chances, the highest-value card.
+        the objective; among equal chances, the highest-value card. `exclude`
+        (suit, rank) is not discarded unless it is the only card.
         """
         best = None
         for suit in range(4):
             for rank in range(13):
-                if hand_tensor[suit, rank] == 0:
+                if hand_tensor[suit, rank] == 0 or not self._may_discard(hand_tensor, suit,
+                                                                         rank, exclude):
                     continue
                 remaining = hand_tensor.copy()
                 remove_card(remaining, suit, rank)
@@ -546,7 +548,8 @@ class ProbabilisticAgent(HeuristicAgent):
         hand_tensor = view.me.private_hand
 
         if state_id == 'discard_phase':
-            _, card = self._best_discard_for_objective(hand_tensor, view, player_idx)
+            _, card = self._best_discard_for_objective(hand_tensor, view, player_idx,
+                                                       exclude=self._taken_this_turn)
             return Discard(card.suit, card.rank)
 
         discard_top = view.top_discard
@@ -1051,6 +1054,25 @@ class ProbabilisticAgent(HeuristicAgent):
 
     def select_action(self, state_id, view, legal):
         """
+        Chooses by expected value (_decide), remembering the card taken from the
+        discard pile so it is never discarded the same turn: a person wouldn't, and
+        the pickup only takes a card it expects to keep.
+        """
+        action = self._decide(state_id, view, legal)
+        if state_id == 'pickup_decision':
+            taken = view.top_discard if action == PickDiscard() else None
+            self._taken_this_turn = None if taken is None else (int(taken.suit), int(taken.rank))
+        return action
+
+    @staticmethod
+    def _may_discard(hand_tensor, suit, rank, taken):
+        """False for a copy of the card just taken, unless it is the only card in hand."""
+        if taken != (suit, rank):
+            return True
+        return len(list(faces(hand_tensor))) == 1
+
+    def _decide(self, state_id, view, legal):
+        """
         Overrides the rule-based heuristics with a 1-Ply Stochastic Lookahead.
 
         - Discard Phase: Simulates the EV of the hand *after* dropping every legally discardable card.
@@ -1083,11 +1105,13 @@ class ProbabilisticAgent(HeuristicAgent):
             best_discard = None
             best_future_ev = -float('inf')
 
-            # Simulate the future for every card in hand
+            # Simulate the future for every card in hand (but the card just taken)
             for card in player.hand_list:
+                suit, rank = int(card.suit), int(card.rank)
+                if not self._may_discard(hand_tensor, suit, rank, self._taken_this_turn):
+                    continue
                 # Create the hypothetical future (Hand MINUS this card)
                 hypo_tensor = hand_tensor.copy()
-                suit, rank = int(card.suit), int(card.rank)
                 remove_card(hypo_tensor, suit, rank)
 
                 # Ask the EV Engine how good this resulting hand is
