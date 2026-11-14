@@ -187,12 +187,16 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 
 1. **Counting-only `BeliefState`** (done: `belief_state.py`): the belief tensor and conservation rules, built from what has been seen, with no likelihood step. Unseen cards are spread over the opponents' unknown cards and the stock, in proportion to how many unseen cards each holds. This satisfies both conservation rules exactly, so no rebalancing is needed yet. Both rules are checked at every decision of simulated games (`tests/test_belief_state.py`). The `ProbabilisticAgent` now reads its unseen cards and opponents' known cards from it, and plays exactly as before.
 
-   **It doesn't change any probability, by design.** With unseen cards spread evenly, the stock is a random selection of the unseen cards, so drawing from the stock has exactly the same odds as drawing from all unseen cards. The only exceptions are stock rebuilds: a player who remembers the buried discards knows what a rebuilt stock contains. That needs the event log in stage 4.
+   **It doesn't change any probability, by design.** With unseen cards spread evenly, the stock is a random selection of the unseen cards, so drawing from the stock has exactly the same odds as drawing from all unseen cards. The only exceptions are stock rebuilds: a player who remembers the buried discards knows what a rebuilt stock contains. That needs the event stream in stage 4.
 
-   It is recomputed from the `PlayerView` at each decision.
+   It is recomputed from the `PlayerView` at each decision. That works only while nothing is inferred: the view holds running totals (what each opponent picked up, discarded and laid), not the order of events or the table at the time.
 2. **Availability model** (done: `availability.py`, Section 4): $p_{win}$ from where each needed card is, inside the EV formula. With the counting-only belief it is now the `ProbabilisticAgent`'s only $p_{win}$; the horizon is gone.
 3. **Truth view and `OpenHandAgent`:** a privileged, experiment-only view that fills the belief tensor with the real hands and the stock's contents. Measuring it against stage 2 gives the most that awareness can be worth. **Decision point:** if the gap is small, stop here rather than build the inference.
-4. **Likelihood updates (`BayesianAgent`):** a public event log in the game (who picked up or discarded what, and when), the likelihood matrices from Section 2, first measured from games, then tuned, and rebalancing. Measured against stages 2 and 3.
+4. **Likelihood updates (`BayesianAgent`):** the likelihood matrices from Section 2, first measured from games, then tuned, and rebalancing. Measured against stages 2 and 3.
+
+   **Updating is a Markov process:** the belief summarises everything seen so far, so each event updates it and is then forgotten; no history is stored. But each update has to be applied **as the event happens**, with the table as it was then: an opponent discarding the 9♠ while a 5–8♠ run is on the table means something different from the same discard before that run existed. So this stage needs:
+   * **a public event stream:** the game tells every agent about each public event as it happens (a pickup, discard, May-I or placement), with the public state at that moment;
+   * **a belief kept between turns:** the agent updates its belief from each event instead of rebuilding it from a `PlayerView` at its own decisions.
 5. **New decisions:** threat from each opponent's layer, and defensive table play (Section 3, *Placing Key Cards*).
 
 ---

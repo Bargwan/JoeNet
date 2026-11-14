@@ -18,7 +18,7 @@ This document describes the **current** formulas and, where they changed, the **
 | $p_{win}$ | Chance of completing the round objective (1 once down). |
 | $p_{lose}$ | Chance that an opponent goes out on their next turn. |
 | $p_{out}$ | Chance of going out. |
-| $D$ | Deadwood: cards outside the planned melds that cannot be placed on the table ($D_{pts}$ in points). |
+| $D$ | Deadwood: cards outside the planned melds that cannot be placed on the table, even one after another ($D_{pts}$ in points). With a 5–8♠ run on the table, a spare 9♠ and 10♠ are both placeable (the 9♠ opens the end for the 10♠); a second 9♠ is not. Previously only cards placeable at once were left out, and every copy of them. The change was neutral in play (+1.4 ± 5.6 points per game, 800 matched deals). |
 | $T$ | The penalty value of the whole hand. |
 | $Opp$ | The opponents' expected penalties. |
 | $w$ | `risk_weight` (default 1). |

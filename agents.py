@@ -783,13 +783,10 @@ class ProbabilisticAgent(HeuristicAgent):
         weights = self._get_penalty_weights(view)
         total_hand_points = np.sum(hand_tensor * weights) * 100.0
 
-        # Deadwood: cards outside the planned melds that can't be placed on the table
+        # Deadwood: cards outside the planned melds that can't be placed on the table,
+        # even in sequence (placing the 9 on a run that ends at 8 lets the 10 follow)
         deadwood = np.clip(hand_tensor - slotted_mask, 0, None)
-        for suit, rank, _ in list(faces(deadwood)):
-            if self._is_key(view, suit, rank):
-                deadwood[suit, rank] = 0
-                if rank == 0:
-                    deadwood[suit, 13] = 0
+        deadwood = deadwood - self._placeable_in_sequence(view, deadwood)
         deadwood_points = np.sum(deadwood * weights) * 100.0
         deadwood_cards = int(deadwood[:, :13].sum())
 
@@ -876,6 +873,50 @@ class ProbabilisticAgent(HeuristicAgent):
                      'key': [[view.is_key_card(s, r) for r in range(14)] for s in range(4)]}
             self._facts[id(view)] = facts
         return facts
+
+    def _placeable_in_sequence(self, view, cards):
+        """
+        Which of `cards` (a 4 x 14 tensor) could be placed on the table melds one
+        after another: any number of a rank that has a set on the table, and run
+        extensions, where each card placed can open the run's end for the next.
+        Returns the placed cards as a 4 x 14 tensor.
+        """
+        table = self._view_facts(view)
+        if 'table_melds' not in table:
+            table['table_melds'] = (
+                frozenset(int(m.rank) % 13 for m in view.sets_on_table),
+                tuple((int(m.suit), int(m.low), int(m.high)) for m in view.runs_on_table))
+        set_ranks, runs = table['table_melds']
+        placed = np.zeros((4, 14), dtype=cards.dtype)
+        left = {(s, r): c for s, r, c in faces(cards)}
+        ends = [list(run) for run in runs]   # [suit, low, high], extended as cards go on
+        progress = True
+        while progress:
+            progress = False
+            for (s, r), count in left.items():
+                if count == 0:
+                    continue
+                if r in set_ranks:
+                    for _ in range(count):
+                        add_card(placed, s, r)
+                    left[(s, r)] = 0
+                    progress = True
+                    continue
+                for run in ends:
+                    if run[0] != s or left[(s, r)] == 0:
+                        continue
+                    for pos in ((0, 13) if r == 0 else (r,)):
+                        if pos == run[1] - 1:
+                            run[1] = pos
+                        elif pos == run[2] + 1:
+                            run[2] = pos
+                        else:
+                            continue
+                        add_card(placed, s, r)
+                        left[(s, r)] -= 1
+                        progress = True
+                        break
+        return placed
 
     def _is_key(self, view, suit, rank):
         """view.is_key_card, remembered for this view."""

@@ -437,6 +437,50 @@ class TestHeuristicGoDownChoice(unittest.TestCase):
         self.assertGreater(len(chosen), 1)
 
 
+class TestPlaceableInSequence(unittest.TestCase):
+    """Deadwood that can go onto the table, card after card, is not deadwood."""
+
+    @staticmethod
+    def placed(hand, run=None, set_rank=None):
+        from agents import ProbabilisticAgent
+        from tensors import faces
+        ctx = ctx_with_hand(hand)
+        if run:
+            put_run(ctx, *run)
+        if set_rank is not None:
+            put_set(ctx, set_rank, [Suit.HEARTS, Suit.CLUBS, Suit.DIAMONDS])
+        view = PlayerView(ctx, 0)
+        agent = ProbabilisticAgent(random_seed=0)
+        agent._facts = None
+        tensor = agent._placeable_in_sequence(view, view.me.private_hand)
+        return sorted((s, r, c) for s, r, c in faces(tensor))
+
+    def test_a_card_opened_up_by_another_follows_it(self):
+        # Run 5-8 of Spades: the 9 goes on, then the 10; the King of Diamonds can't
+        hand = [Card(Suit.SPADES, Rank.TEN), Card(Suit.SPADES, Rank.NINE),
+                Card(Suit.DIAMONDS, Rank.KING)]
+        self.assertEqual(self.placed(hand, run=(Suit.SPADES, Rank.FIVE, Rank.EIGHT)),
+                         [(Suit.SPADES, Rank.NINE, 1), (Suit.SPADES, Rank.TEN, 1)])
+
+    def test_both_ends_of_a_run_can_grow(self):
+        hand = [Card(Suit.SPADES, Rank.THREE), Card(Suit.SPADES, Rank.FOUR),
+                Card(Suit.SPADES, Rank.NINE)]
+        self.assertEqual(len(self.placed(hand, run=(Suit.SPADES, Rank.FIVE, Rank.EIGHT))), 3)
+
+    def test_a_second_copy_needs_a_second_place_on_a_run(self):
+        hand = [Card(Suit.SPADES, Rank.NINE), Card(Suit.SPADES, Rank.NINE)]
+        self.assertEqual(self.placed(hand, run=(Suit.SPADES, Rank.FIVE, Rank.EIGHT)),
+                         [(Suit.SPADES, Rank.NINE, 1)])
+
+    def test_any_number_of_a_set_rank_can_go_on(self):
+        hand = [Card(Suit.SPADES, Rank.NINE), Card(Suit.SPADES, Rank.NINE)]
+        self.assertEqual(self.placed(hand, set_rank=Rank.NINE), [(Suit.SPADES, Rank.NINE, 2)])
+
+    def test_a_gap_stops_the_sequence(self):
+        hand = [Card(Suit.SPADES, Rank.TEN)]
+        self.assertEqual(self.placed(hand, run=(Suit.SPADES, Rank.FIVE, Rank.EIGHT)), [])
+
+
 class TestObjectiveFirstProbabilisticAgent(unittest.TestCase):
     """ProbabilisticAgent(objective_first=True) chases the objective until it holds it."""
 
