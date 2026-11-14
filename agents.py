@@ -38,6 +38,10 @@ def _run_distance(rank_a, rank_b):
                for b in positions.get(int(rank_b), (int(rank_b),)))
 
 
+# Meld level of a card that shares no meld with another card in hand (see _meld_level)
+_ISOLATED = (-9, 0)
+
+
 class Agent:
     """Base class for agents."""
 
@@ -64,13 +68,15 @@ class RandomAgent(Agent):
 
 class HeuristicAgent(Agent):
     """
-    The rule-based baseline, meant to play like a basic human player.
+    The rule-based baseline, meant to play like a basic human player
+    (see heuristic_agent_theory.md).
     ProbabilisticAgent inherits from it and uses its decisions wherever it has
     no expected-value logic of its own (e.g. placing Key Cards on the table).
     """
 
     def __init__(self, random_seed=None):
         self.rng = random.Random(random_seed)
+        self._taken_this_turn = None  # the card taken from the discard pile this turn
 
     def select_action(self, state_id, view, legal):
         """
@@ -82,37 +88,52 @@ class HeuristicAgent(Agent):
         - Go down: go down if that leaves 5 or fewer cards that can't be placed;
           otherwise go down with a probability that rises with time and threat.
         - Table play: place every Key Card, preferring runs (at random) to sets.
-        - Discard: discard the card with the lowest synergy score.
+        - Discard: a decision tree (see _choose_discard), never the card just
+          taken from the discard pile.
         """
+        if state_id == 'pickup_decision':
+            action = self._choose_pickup(view, legal)
+            self._taken_this_turn = view.top_discard if action == PickDiscard() else None
+            return action
+        return self._choose_other(state_id, view, legal)
+
+    def _choose_pickup(self, view, legal):
+        """The pickup decision (see select_action)."""
+        player_idx = view.player_idx
+        player = view.me
+        discard_top = view.top_discard
+        if discard_top is None:
+            return PickStock()
+        can_take_discard = PickDiscard() in legal
+
+        # 1. Holding the objective but not down: take a discard that fits the table
+        if can_take_discard and not player.is_down and view.check_hand_objective(player_idx):
+            if view.is_key_card(int(discard_top.suit), int(discard_top.rank)):
+                return PickDiscard()
+
+        # 2. Standard pickup logic
+        if player.is_down:
+            if can_take_discard and view.is_key_card(int(discard_top.suit),
+                                                     int(discard_top.rank)):
+                return PickDiscard()
+        elif can_take_discard:
+            if self._advances_objective(discard_top, player_idx, view):
+                return PickDiscard()
+            if self._is_useful_pickup(discard_top, player_idx, view):
+                return PickDiscard()
+
+        # 3. Otherwise draw from the stock
+        return PickStock()
+
+    def _choose_other(self, state_id, view, legal):
+        """Every decision except the pickup (see select_action)."""
         player_idx = view.player_idx
         player = view.me
         hand = player.hand_list
         discard_top = view.top_discard
 
-        # --- Phase: PICKUP DECISION ---
-        if state_id == 'pickup_decision' and discard_top:
-            can_take_discard = PickDiscard() in legal
-
-            # 1. Holding the objective but not down: take a discard that fits the table
-            if can_take_discard and not player.is_down and view.check_hand_objective(player_idx):
-                if view.is_key_card(int(discard_top.suit), int(discard_top.rank)):
-                    return PickDiscard()
-
-            # 2. Standard pickup logic
-            if player.is_down:
-                if can_take_discard and view.is_key_card(int(discard_top.suit), int(discard_top.rank)):
-                    return PickDiscard()
-            elif can_take_discard:
-                if self._advances_objective(discard_top, player_idx, view):
-                    return PickDiscard()
-                if self._is_useful_pickup(discard_top, player_idx, view):
-                    return PickDiscard()
-
-            # 3. Otherwise draw from the stock
-            return PickStock()
-
         # --- Phase: MAY-I DECISION ---
-        elif state_id == 'may_i_decision' and discard_top:
+        if state_id == 'may_i_decision' and discard_top:
             # 1. The discard completes another meld towards the objective
             if self._advances_objective(discard_top, player_idx, view):
                 return CallMayI()
@@ -153,37 +174,7 @@ class HeuristicAgent(Agent):
 
         # --- Phase: DISCARD DECISION ---
         elif state_id == 'discard_phase' and hand:
-            req_sets, req_runs = view.config.objective_map[view.current_round_idx]
-            base_progress = self._get_objective_progress(player.private_hand, req_sets, req_runs,
-                                                         view)
-
-            best_discard = None
-            lowest_synergy = float('inf')
-
-            # After 15 circuits, add noise to break repeated discard cycles
-            is_stuck = view.current_circuit > 15
-
-            for card in hand:
-                synergy = self._calculate_synergy(card, hand, view, player_idx)
-
-                if is_stuck and 0 < synergy < 2000:
-                    synergy += self.rng.uniform(-40, 40)
-
-                # Never discard a card that the objective progress depends on
-                if not player.is_down and self._breaks_objective(card, player_idx, view,
-                                                                 base_progress):
-                    synergy += 10000
-
-                # Penalize high point values to dump heavy deadwood
-                deadwood_val = view.config.card_penalty(card.rank)
-                synergy -= (deadwood_val / 100.0)
-
-                if synergy < lowest_synergy:
-                    lowest_synergy = synergy
-                    best_discard = Discard(card.suit, card.rank)
-
-            if best_discard is not None:
-                return best_discard
+            return self._choose_discard(view, player_idx)
 
         # --- FALLBACK ---
         return self.rng.choice(legal)
@@ -215,92 +206,148 @@ class HeuristicAgent(Agent):
         """
         True if the card is near a meld the hand still needs: same rank as a held
         card (sets), or same suit within 2 ranks of a held card (runs). A duplicate
-        of a held card is refused when only runs are still needed.
+        of a held card is refused when only runs are still needed, and so is a card
+        the discard tree would not keep (it is among the cards it would choose
+        the discard from).
         """
-        player = view.me
-        hand = player.hand_list
-        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
-
-        has_sets = find_melds(player.private_hand, req_sets, 0) is not None
-        has_runs = find_melds(player.private_hand, 0, req_runs) is not None
-
-        needs_sets = (req_sets > 0) and not has_sets
-        needs_runs = (req_runs > 0) and not has_runs
+        hand = view.me.hand_list
+        req_sets, req_runs = view.objective
+        needs_sets, needs_runs = self._still_needed(view)
 
         if needs_runs and not needs_sets:
             for card in hand:
                 if card.suit == target_card.suit and card.rank == target_card.rank:
                     return False  # Refuse duplicate from discard for runs
 
-        run_synergy_found = False
-        set_synergy_found = False
+        run_neighbour_found = False
+        set_neighbour_found = False
 
         for card in hand:
             if needs_runs and card.suit == target_card.suit:
                 if 0 < _run_distance(card.rank, target_card.rank) <= 2:
-                    run_synergy_found = True
+                    run_neighbour_found = True
             if needs_sets and card.rank == target_card.rank:
-                set_synergy_found = True
+                set_neighbour_found = True
 
         if needs_runs and needs_sets:
-            if req_runs >= req_sets:
-                return run_synergy_found
-            return run_synergy_found or set_synergy_found
+            near = run_neighbour_found if req_runs >= req_sets else (run_neighbour_found
+                                                                     or set_neighbour_found)
         elif needs_runs:
-            return run_synergy_found
+            near = run_neighbour_found
         elif needs_sets:
-            return set_synergy_found
+            near = set_neighbour_found
+        else:
+            near = False
+        if not near:
+            return False
 
-        return False
+        with_card = view.me.private_hand.copy()
+        add_card(with_card, int(target_card.suit), int(target_card.rank))
+        options = self._discard_options(view, hand + [target_card], with_card)
+        return not any(c is target_card for c in options)
 
-    def _calculate_synergy(self, target_card, hand_list, view, player_idx):
+    def _choose_discard(self, view, player_idx):
         """
-        How much the hand wants to keep this card; the discard logic drops the
-        lowest. Once the objective is held or the player is down, Key Cards score
-        2000 (4000 if the next player is down with 2 or fewer cards, so feeding
-        them is avoided) and everything else 0. Before that, the score counts
-        nearby same-rank / same-suit cards, and duplicates score -500 when only
-        runs are needed.
+        The discard, by a decision tree (heuristic_agent_theory.md, Section 2):
+        1. Not down: keep cards whose removal would break a completed meld of the
+           objective.
+        2. Holding the objective, or down: keep Key Cards; discard the rest.
+        3. Still building: discard a duplicate first when only runs are still
+           needed; otherwise a card at the lowest meld level (_meld_level).
+        Among the cards left, the highest-penalty one goes; if several share that
+        penalty, one is picked at random. The card taken from the discard pile this
+        turn is never discarded (unless it is the only card).
         """
-        player = view.me
-        has_objective = view.check_hand_objective(player_idx)
-        is_down = player.is_down
+        discard = self.rng.choice(self._discard_options(
+            view, view.me.hand_list, view.me.private_hand, exclude=self._taken_this_turn))
+        return Discard(discard.suit, discard.rank)
 
-        # 1. Key Card Phase (Objective met or already down)
-        if has_objective or is_down:
-            if view.is_key_card(int(target_card.suit), int(target_card.rank)):
-                num_players = view.num_players
-                next_player = view.players[(player_idx + 1) % num_players]
-                if next_player.is_down and next_player.hand_size <= 2:
-                    return 4000  # Radioactive
-                return 2000  # Standard Key Card
-            return 0  # Garbage if not a key card
+    def _discard_options(self, view, hand, held, exclude=None):
+        """
+        The cards _choose_discard would pick between for this hand (`hand` is the
+        list of cards, `held` its tensor; they may differ from the real hand when
+        testing a pickup). `exclude` is never among them unless it is the only card.
+        """
+        is_down = view.me.is_down
+        req_sets, req_runs = view.objective
+        progress = 0 if is_down else self._get_objective_progress(held, req_sets, req_runs, view)
+        building = not (is_down or find_melds(held, req_sets, req_runs) is not None)
+        needs_sets, needs_runs = self._still_needed(view, held)
+        live = self._live_cards(view, held)
 
-        # 2. Drafting Phase (Pre-Objective)
-        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
-        has_sets = find_melds(player.private_hand, req_sets, 0) is not None
-        has_runs = find_melds(player.private_hand, 0, req_runs) is not None
+        def keep_priority(card):
+            """Higher keeps the card; the lowest is discarded."""
+            if building:
+                is_key = False
+                duplicate = (needs_runs and not needs_sets
+                             and sum(c.suit == card.suit and c.rank == card.rank
+                                     for c in hand) > 1)
+                level = _ISOLATED if duplicate else self._meld_level(
+                    card, needs_sets, needs_runs, held, live)
+            else:
+                is_key = view.is_key_card(int(card.suit), int(card.rank))
+                duplicate, level = False, _ISOLATED
+            protected = self._breaks_objective(card, held, progress, view)
+            return (protected, is_key, not duplicate, level,
+                    -view.config.card_penalty(card.rank))
 
-        needs_sets = (req_sets > 0) and not has_sets
-        needs_runs = (req_runs > 0) and not has_runs
+        scored = [(card, keep_priority(card)) for card in hand if card is not exclude]
+        if not scored:
+            return list(hand)
+        lowest = min(p for _, p in scored)
+        return [card for card, p in scored if p == lowest]
 
-        if needs_runs and not needs_sets:
-            duplicate_count = sum(
-                1 for c in hand_list if c.suit == target_card.suit and c.rank == target_card.rank)
-            if duplicate_count > 1:
-                return -500  # Toxic deadwood
+    def _still_needed(self, view, hand=None):
+        """
+        (needs sets, needs runs): whether the hand (a tensor; the real hand by
+        default) still lacks the objective's sets / runs.
+        """
+        hand = view.me.private_hand if hand is None else hand
+        req_sets, req_runs = view.objective
+        needs_sets = req_sets > 0 and find_melds(hand, req_sets, 0) is None
+        needs_runs = req_runs > 0 and find_melds(hand, 0, req_runs) is None
+        return needs_sets, needs_runs
 
-        synergy = 0
-        for other in hand_list:
-            if other is target_card:
-                continue
-            if needs_sets and other.rank == target_card.rank:
-                synergy += 9
-            if needs_runs and other.suit == target_card.suit:
-                if 0 < _run_distance(other.rank, target_card.rank) <= 2:
-                    synergy += 10
+    @staticmethod
+    def _live_cards(view, held):
+        """
+        Copies (0-2) of each card that could still reach this hand, as far as a
+        player can see without remembering anything: two of every card, minus the
+        table melds and the hand (`held`). Buried discards are not remembered, so
+        they still count as live.
+        """
+        seen = view.table_sets.astype(np.int16) + view.table_runs + held
+        return np.clip(2 - seen, 0, 2)
 
-        return int(synergy)
+    @staticmethod
+    def _meld_level(card, needs_sets, needs_runs, held, live):
+        """
+        How close the card is to its nearest meld that can still be finished
+        (every missing card live, see _live_cards), as (-cards still needed,
+        1 for a run / 0 for a set): higher is kept, and a run beats a set needing
+        as many cards. Only melds shared with another card in hand count: a set
+        from a pair or more of this rank (if sets are needed), or a 4-card run
+        holding at least two of its cards (if runs are needed). _ISOLATED if none.
+        From lowest to highest: isolated, run needing 2, set needing 1, run needing 1.
+        """
+        best = _ISOLATED
+        suit, rank = int(card.suit), int(card.rank)
+        if needs_sets:
+            have = int(held[:, rank].sum())
+            if have >= 2 and (have >= 3 or int(live[:, rank].sum()) >= 3 - have):
+                best = max(best, (-max(0, 3 - have), 0))
+        if needs_runs:
+            spots = {0, 13} if rank == 0 else {rank}
+            for start in range(11):
+                window = range(start, start + 4)
+                if not spots & set(window):
+                    continue
+                if not all(held[suit, p] > 0 or live[suit, p] > 0 for p in window):
+                    continue
+                distinct = sum(held[suit, p] > 0 for p in window)
+                if distinct >= 2:
+                    best = max(best, (-(4 - distinct), 1))
+        return best
 
     def _calculate_projected_deadwood(self, view, player_idx):
         """
@@ -363,14 +410,16 @@ class HeuristicAgent(Agent):
         new_progress = self._get_objective_progress(temp_tensor, req_sets, req_runs, view)
         return new_progress > base_progress
 
-    def _breaks_objective(self, candidate_card, player_idx, view, base_progress):
-        """True if removing this card lowers the objective progress below `base_progress`."""
+    def _breaks_objective(self, candidate_card, held, base_progress, view):
+        """
+        True if removing this card from the hand (tensor `held`) lowers the
+        objective progress below `base_progress`.
+        """
         if base_progress == 0:
             return False
-        player = view.me
-        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
+        req_sets, req_runs = view.objective
 
-        temp_tensor = player.private_hand.copy()
+        temp_tensor = held.copy()
         suit, rank = candidate_card.suit.value, candidate_card.rank.value
         remove_card(temp_tensor, suit, rank)
 
@@ -404,7 +453,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
     def __init__(self, random_seed=None, expected_horizon_3p=14.5, expected_horizon_4p=10.9,
                  risk_weight=1.0, objective_first=False, pickup_ratio=1.1, may_i_ratio=1.5,
-                 min_horizon=3, undown_threat=0.02):
+                 min_horizon=3, undown_threat=0.02, threat_scale=1.0, survival_weight=1.0):
         """
         expected_horizon_3p / _4p: circuits a round is expected to last, used to
         estimate how many draws remain; min_horizon is the fewest draws ever assumed
@@ -412,6 +461,11 @@ class ProbabilisticAgent(HeuristicAgent):
         own penalty risk in the expected-value formula (higher = more cautious).
         undown_threat: per-turn chance that an opponent who isn't down goes down and
         out in one turn.
+        threat_scale: multiplies the chance that a down opponent goes out next turn
+        (0 = only an opponent with an empty hand is a threat).
+        survival_weight: how many of the turns needed to discard the deadwood the
+        agent must survive to go out (1 = every turn; 0 = completing the objective
+        counts as going out, so deadwood is never at risk once it is complete).
         objective_first: chase the objective before weighing points (see above).
         pickup_ratio / may_i_ratio (objective_first only): take the discard, or call
         a May-I, when it multiplies the chance of completing the objective by more
@@ -426,6 +480,8 @@ class ProbabilisticAgent(HeuristicAgent):
         self.may_i_ratio = may_i_ratio
         self.min_horizon = min_horizon
         self.undown_threat = undown_threat
+        self.threat_scale = threat_scale
+        self.survival_weight = survival_weight
 
     # ==========================================
     # OBJECTIVE-FIRST MODE
@@ -579,7 +635,8 @@ class ProbabilisticAgent(HeuristicAgent):
           p_win  - chance of completing the objective (1 once down)
           p_lose - chance an opponent goes out on their next turn
           p_out  - chance of going out: completing the objective, then surviving one
-                   more turn for every card still to be discarded
+                   more turn for every card still to be discarded (scaled by
+                   survival_weight)
         Risk: what we hold if someone else goes out, now or later.
         Reward: the opponents' expected penalties, collected when we go out.
         Each opponent is a separate pairwise comparison, so our risk counts once
@@ -615,7 +672,7 @@ class ProbabilisticAgent(HeuristicAgent):
         avg_unknown_card_val = np.sum(available * weights) * 100.0 / max(1.0, unknown)
 
         p_lose = self._calculate_avalanche_threat(view, player_idx, available, unknown)
-        p_out = p_win * (1.0 - p_lose) ** deadwood_cards
+        p_out = p_win * (1.0 - p_lose) ** (self.survival_weight * deadwood_cards)
 
         # Opponents' expected penalties: cards known to be held, plus unknown cards
         opponents_expected_penalty = 0.0
@@ -766,8 +823,8 @@ class ProbabilisticAgent(HeuristicAgent):
         A down opponent holding h cards goes out if, after drawing, at least h of
         their h + 1 cards can be placed (the last is discarded). Each card is taken
         to be placeable with chance k, the share of unseen cards that are Key
-        Cards. An opponent who isn't down rarely goes down and out in one turn:
-        undown_threat.
+        Cards; threat_scale scales the result. An opponent who isn't down rarely
+        goes down and out in one turn: undown_threat.
         """
         outs = sum(float(available_tensor[s, r]) for s in range(4) for r in range(13)
                    if view.is_key_card(s, r))
@@ -779,7 +836,8 @@ class ProbabilisticAgent(HeuristicAgent):
                 continue
             if opp.is_down:
                 h = opp.hand_size
-                threat = 1.0 if h == 0 else (h + 1) * k ** h * (1.0 - k) + k ** (h + 1)
+                threat = 1.0 if h == 0 else min(1.0, self.threat_scale * (
+                    (h + 1) * k ** h * (1.0 - k) + k ** (h + 1)))
             else:
                 threat = self.undown_threat
             p_safe *= (1.0 - threat)
@@ -930,7 +988,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
 class BayesianAgent(ProbabilisticAgent):
     """
-    Planned; not implemented yet. Intended design:
+    Planned; not implemented yet. Intended design (see bayesian_agent_theory.md):
 
     Belief tensor
         4 suits x 13 ranks x (N players + 3) layers: one per player, plus the

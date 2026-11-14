@@ -17,6 +17,7 @@ from cards import Card, Rank, Suit
 from config import JoeConfig
 from game_context import GameContext
 from player_view import PlayerView
+from tensors import add_card
 from tests.test_utils import ctx_with_hand, put_run, put_set
 
 
@@ -78,7 +79,7 @@ class TestBaselineAgents(unittest.TestCase):
         self.assertIn(
             action,
             [discard_9s, discard_10s],
-            "In a [3,3] round, agent should discard run-synergy cards and keep the 7s."
+            "In a [3,3] round, agent should discard run-neighbour cards and keep the 7s."
         )
 
         # --- Scenario B: Round 2 ([4,4] - Runs Only) ---
@@ -88,7 +89,7 @@ class TestBaselineAgents(unittest.TestCase):
         self.assertEqual(
             action,
             discard_7h,
-            "In a [4,4] round, agent should discard set-synergy cards and keep the Spades."
+            "In a [4,4] round, agent should discard set-neighbour cards and keep the Spades."
         )
 
     def test_heuristic_agent_may_i_logic_objective_aware(self):
@@ -196,10 +197,12 @@ class TestBaselineAgents(unittest.TestCase):
         # Scenario: Round 2 ([4,4] - Runs Only)
         ctx.current_round_idx = 2
 
-        # Hand: 5 and 6 of Spades (Partial run of 2)
+        # Hand: 5 and 6 of Spades (Partial run of 2), plus an unrelated King
+        # that would be discarded instead of the 7
         p0.hand_list.clear()
         p0.private_hand.fill(0)
-        p0.receive_cards([Card(Suit.SPADES, Rank.FIVE), Card(Suit.SPADES, Rank.SIX)])
+        p0.receive_cards([Card(Suit.SPADES, Rank.FIVE), Card(Suit.SPADES, Rank.SIX),
+                          Card(Suit.CLUBS, Rank.KING)])
 
         # Discard: 7 of Spades (Extends partial to 3, but does NOT complete a 4-card run)
         ctx.discard_pile = [Card(Suit.SPADES, Rank.SEVEN)]
@@ -244,6 +247,32 @@ class TestBaselineAgents(unittest.TestCase):
             "Agent should PASS on the May-I because 5-6-7 does not complete the 4-card objective."
         )
 
+    def test_heuristic_agent_never_discards_the_card_it_just_took(self):
+        """Even when the card just taken ties for the discard, another card goes."""
+        hand = [Card(Suit.SPADES, Rank.KING), Card(Suit.HEARTS, Rank.SEVEN)]
+        taken = Card(Suit.CLUBS, Rank.KING)
+        for seed in range(20):
+            agent = HeuristicAgent(random_seed=seed)
+            ctx = ctx_with_hand(hand, round_idx=2, discard_top=taken)  # [4,4]
+            self.assertEqual(agent.select_action('pickup_decision', PlayerView(ctx, 0),
+                                                 [PickStock(), PickDiscard()]), PickStock())
+            # Force the pickup as if the agent had chosen it, then discard
+            agent._taken_this_turn = taken
+            ctx.players[0].receive_cards([ctx.discard_pile.pop()])
+            action = agent.select_action('discard_phase', PlayerView(ctx, 0),
+                                         ctx.legal_actions(0, 'discard_phase'))
+            self.assertEqual(action, Discard(Suit.SPADES, Rank.KING))
+
+    def test_heuristic_agent_pickup_refuses_a_card_it_would_discard_straight_away(self):
+        """A card that would be the next discard is left, so it isn't passed round the table."""
+        hand = [Card(Suit.SPADES, Rank.FIVE), Card(Suit.SPADES, Rank.SIX)]
+        # [4,4]: the 8 joins 5-6, but at the same level as them it is the most
+        # expensive card, so it would be discarded again at once
+        ctx = ctx_with_hand(hand, round_idx=2, discard_top=Card(Suit.SPADES, Rank.EIGHT))
+        action = HeuristicAgent().select_action('pickup_decision', PlayerView(ctx, 0),
+                                                [PickStock(), PickDiscard()])
+        self.assertEqual(action, PickStock())
+
     def test_heuristic_agent_pickup_accepts_one_gap(self):
         """
         Verify the agent picks up a card that leaves a one-card gap in a run
@@ -256,10 +285,12 @@ class TestBaselineAgents(unittest.TestCase):
         # Scenario: Round 2 ([4,4] - Runs Only)
         ctx.current_round_idx = 2
 
-        # Hand: 5 and 6 of Spades (Partial run of 2)
+        # Hand: 5 and 6 of Spades (Partial run of 2), plus an unrelated King
+        # that would be discarded instead of the 8
         p0.hand_list.clear()
         p0.private_hand.fill(0)
-        p0.receive_cards([Card(Suit.SPADES, Rank.FIVE), Card(Suit.SPADES, Rank.SIX)])
+        p0.receive_cards([Card(Suit.SPADES, Rank.FIVE), Card(Suit.SPADES, Rank.SIX),
+                          Card(Suit.CLUBS, Rank.KING)])
 
         # Discard: 8 of Spades (Creates a 1-gap: 5-6-[-]-8)
         ctx.discard_pile = [Card(Suit.SPADES, Rank.EIGHT)]
@@ -273,6 +304,59 @@ class TestBaselineAgents(unittest.TestCase):
             PickDiscard(),
             "Agent should pick up the 8 of Spades on its turn to build a 1-gapped run."
         )
+
+
+class TestHeuristicLiveMelds(unittest.TestCase):
+    """A partial meld only counts while it can still be finished."""
+
+    @staticmethod
+    def _discard(ctx):
+        legal = ctx.legal_actions(0, 'discard_phase')
+        return HeuristicAgent(random_seed=1).select_action('discard_phase', PlayerView(ctx, 0),
+                                                           legal)
+
+    def test_a_run_counts_while_it_can_be_finished(self):
+        hand = [Card(Suit.HEARTS, Rank.SIX), Card(Suit.HEARTS, Rank.SEVEN),
+                Card(Suit.SPADES, Rank.NINE), Card(Suit.SPADES, Rank.TEN)]
+        ctx = ctx_with_hand(hand, round_idx=2)  # [4,4]
+        # Both pairs are live, so one of the more expensive Spades goes
+        self.assertIn(self._discard(ctx), [Discard(Suit.SPADES, Rank.NINE),
+                                           Discard(Suit.SPADES, Rank.TEN)])
+
+    def test_a_dead_run_does_not_count(self):
+        hand = [Card(Suit.HEARTS, Rank.SIX), Card(Suit.HEARTS, Rank.SEVEN),
+                Card(Suit.SPADES, Rank.NINE), Card(Suit.SPADES, Rank.TEN)]
+        ctx = ctx_with_hand(hand, round_idx=2)
+        # Every run holding 6-7 of Hearts needs the 5 or the 8: all four copies are
+        # in sets on the table
+        put_set(ctx, Rank.FIVE, [Suit.HEARTS, Suit.HEARTS, Suit.SPADES])
+        put_set(ctx, Rank.EIGHT, [Suit.HEARTS, Suit.HEARTS, Suit.CLUBS])
+        self.assertIn(self._discard(ctx), [Discard(Suit.HEARTS, Rank.SIX),
+                                           Discard(Suit.HEARTS, Rank.SEVEN)])
+
+    def test_buried_discards_are_not_remembered(self):
+        hand = [Card(Suit.HEARTS, Rank.SIX), Card(Suit.HEARTS, Rank.SEVEN),
+                Card(Suit.SPADES, Rank.NINE), Card(Suit.SPADES, Rank.TEN)]
+        ctx = ctx_with_hand(hand, round_idx=2)
+        # The cards the Hearts need are all buried, but a player can't see that,
+        # so both pairs still look alive and a more expensive Spade goes
+        for rank in (Rank.FIVE, Rank.EIGHT):
+            for _ in range(2):
+                add_card(ctx.dead_cards, Suit.HEARTS, rank)
+        self.assertIn(self._discard(ctx), [Discard(Suit.SPADES, Rank.NINE),
+                                           Discard(Suit.SPADES, Rank.TEN)])
+
+    def test_a_dead_set_does_not_count(self):
+        hand = [Card(Suit.HEARTS, Rank.SEVEN), Card(Suit.SPADES, Rank.SEVEN),
+                Card(Suit.SPADES, Rank.NINE), Card(Suit.DIAMONDS, Rank.NINE)]
+        ctx = ctx_with_hand(hand, round_idx=0)  # [3,3]
+        self.assertIn(self._discard(ctx), [Discard(Suit.SPADES, Rank.NINE),
+                                           Discard(Suit.DIAMONDS, Rank.NINE)])
+        # Every other 7 is on the table, so the pair of 7s can never become a set
+        put_set(ctx, Rank.SEVEN, [Suit.HEARTS, Suit.SPADES, Suit.DIAMONDS, Suit.DIAMONDS,
+                                  Suit.CLUBS, Suit.CLUBS])
+        self.assertIn(self._discard(ctx), [Discard(Suit.HEARTS, Rank.SEVEN),
+                                           Discard(Suit.SPADES, Rank.SEVEN)])
 
 
 class TestHeuristicTablePlay(unittest.TestCase):

@@ -1,8 +1,10 @@
 # ProbabilisticAgent: Mathematical Architecture
 
-The `ProbabilisticAgent` (in `agents.py`) chooses pickups, May-Is, going down and discards by **expected value (EV) in penalty points**. For each option it evaluates the hand that option would leave and picks the best. Table play (placing Key Cards) uses the `HeuristicAgent`'s rules.
+The `ProbabilisticAgent` (in `agents.py`) chooses pickups, May-Is, going down and discards by **expected value (EV) in penalty points**. For each option it evaluates the hand that option would leave and picks the best. Table play (placing Key Cards) uses the `HeuristicAgent`'s rules (see `heuristic_agent_theory.md`).
 
 All of its information comes from a `PlayerView`: its own hand plus public information (`player_view.py`).
+
+This document describes the **current** formulas and, where they changed, the **previous** ones (commit `955caff` and earlier, "old maths"). Section 6 summarises what the experiments say about each change.
 
 ---
 
@@ -20,9 +22,13 @@ All of its information comes from a `PlayerView`: its own hand plus public infor
 | $T$ | The penalty value of the whole hand. |
 | $Opp$ | The opponents' expected penalties. |
 | $w$ | `risk_weight` (default 1). |
+| $\theta$ | `threat_scale` (default 1). |
+| $\sigma$ | `survival_weight` (default 1). |
 
-### Cards opponents are known to hold
+### Cards opponents are known to hold (`_known_held`)
 For each opponent: cards picked up (including May-Is), minus cards they have since discarded, minus cards they have laid on the table (`player_laid_counts`). Cards they hold that were never seen are unknown.
+
+* **Previous (L1):** laid cards were not subtracted, so a card picked up and then laid on the table was counted twice (on the table *and* still in the opponent's hand). This made those cards look scarcer than they are.
 
 ---
 
@@ -30,32 +36,69 @@ For each opponent: cards picked up (including May-Is), minus cards they have sin
 
 ### 2.1 Remaining draws (`_remaining_draws`)
 $$H = \max(\text{min\_horizon},\ \text{expected round length} - \text{circuits played}) + \text{offset}$$
-The expected round length is `expected_horizon_3p` or `expected_horizon_4p` circuits. `min_horizon` stops the estimate collapsing when a round runs longer than average.
+The expected round length is `expected_horizon_3p` or `expected_horizon_4p` circuits. The offset is +1 when evaluating a May-I (the extra card arrives without using a turn).
+
+* **Previous (L2):** $H = \max(1,\ \text{expected} - \text{circuits} + \text{offset})$. Once a round outlasted the estimate, the agent assumed one draw remained, so every unfinished meld looked nearly hopeless.
+
+**Constraint:** this is the agent's most important setting and the least principled one. "Round length" is really a dial for how optimistic the agent is about completing melds. The measured average round length (10.9 circuits with 4 players) plays worse than 25, because a longer horizon makes the agent keep building rather than panic.
 
 ### 2.2 Drawing copies of one card (`_chance_of_copies`)
 For a set needing $d$ more cards of a rank with $a$ copies unseen, the exact hypergeometric chance that $H$ draws from $U$ include at least $d$ of them:
 $$P = 1 - \sum_{k=0}^{d-1} \frac{\binom{a}{k}\binom{U-a}{H-k}}{\binom{U}{H}}$$
 
+* **Previous (L3):** the binomial approximation, drawing with replacement:
+$$P = 1 - \sum_{k=0}^{d-1} \binom{H}{k} p^k (1-p)^{H-k}, \qquad p = a/U$$
+
 ### 2.3 Drawing one of each card (`_chance_of_each`)
 For a run missing cards $1..m$ with $a_1..a_m$ copies unseen, the chance that the same $H$ draws include at least one of each (inclusion–exclusion over the cards that could be missed):
 $$P = \sum_{S \subseteq \{1..m\}} (-1)^{|S|} \frac{\binom{U - \sum_{i \in S} a_i}{H}}{\binom{U}{H}}$$
 
+* **Previous (L3):** each missing card was treated independently, $P = \prod_i P_i$, using 2.2 with $d=1$. This ignores that the same $H$ draws must cover every gap.
+
+**Constraint (both 2.2 and 2.3):** every draw is assumed to come from all unseen cards, but many unseen cards are in opponents' hands and will never be drawn. The agent also only draws one card per turn, not $H$ cards at once from a fixed pool. These are the gaps the planned `BeliefState` addresses (see `bayesian_agent_theory.md`).
+
 ### 2.4 Completing the objective (`_find_best_seed_allocation`)
-Every partial meld in the hand (a "seed") is scored with 2.2 or 2.3. The best seed is chosen greedily, its cards are set aside, and this repeats until the objective's melds are covered:
+Every partial meld in the hand (a "seed") is scored with 2.2 or 2.3:
+* **Set seed:** each rank held, needing $\max(0, 3 - \text{held})$ more.
+* **Run seed:** each 4-card window of a suit with at least one card held, needing the missing positions.
+
+The best seed is chosen greedily, its cards are set aside, and this repeats until the objective's melds are covered:
 $$p_{win} = \prod_{\text{chosen seeds}} P_{seed} \times 0.01^{\text{melds with no seed}}$$
-(Greedy, so not guaranteed to find the best combination.)
+(Greedy, so not guaranteed to find the best combination. Unchanged from the previous version.)
 
 ### 2.5 Opponent threat (`_calculate_avalanche_threat`)
-Let $k$ be the share of unseen cards that are Key Cards (could be placed on the table).
-* An opponent who is down with $h$ cards goes out next turn if, after drawing, at least $h$ of their $h+1$ cards can be placed (the last one is discarded):
-$$t = (h+1)\,k^h(1-k) + k^{h+1} \qquad (t = 1 \text{ if } h = 0)$$
-* An opponent who isn't down: $t = $ `undown_threat` (default 0.02).
+Let $k$ be the share of unseen cards that are Key Cards (could be placed on the table now).
 
+**Current.** An opponent who is down with $h$ cards goes out next turn if, after drawing, at least $h$ of their $h+1$ cards can be placed (the last one is discarded). Treating each card as placeable with chance $k$:
+$$t = \min\!\Big(1,\ \theta\,\big[(h+1)\,k^h(1-k) + k^{h+1}\big]\Big) \qquad (t = 1 \text{ if } h = 0)$$
+
+**Previous (L5):**
+$$t = k \cdot \left(\frac{h}{U}\right)^{h-1}$$
+"The drawn card is a Key Card, and the cards already held are all Key Cards with chance $h/U$ each". The second factor has no clear meaning; in practice it makes a down opponent with 2 or more cards almost harmless.
+
+An opponent who isn't down: $t = $ `undown_threat` (0.02) in both versions.
 $$p_{lose} = 1 - \prod_{\text{opponents}} (1 - t), \quad \text{clipped to } [0.01, 0.99]$$
+
+**How different are they?** With $k = 0.3$ and roughly 80 unseen cards:
+
+| Opponent's cards $h$ | Previous $t$ | Current $t$ ($\theta = 1$) |
+| :--- | :--- | :--- |
+| 1 | 0.30 | 0.51 |
+| 2 | 0.0075 | 0.22 |
+| 3 | 0.0004 | 0.08 |
+| 4 | ≈ 0 | 0.03 |
+
+**Constraint (why the current formula over-rates the threat):** it treats the cards an opponent still holds as random unseen cards, each placeable with chance $k$. But a down opponent has already placed every card they could, so the cards they hold are, by construction, *not* Key Cards right now. They become placeable only when the table changes (a new meld or an extended run). The true threat lies between the two formulas: the drawn card is placeable with chance $k$, but each held card is placeable with a much smaller chance. $\theta$ is a crude stand-in for this. A cleaner model would give held cards their own, lower chance (e.g. the share of unseen cards that *became* Key Cards since the opponent's last turn).
 
 ### 2.6 Going out
 After completing the objective, every deadwood card needs one more turn to be discarded, and the agent must survive each of those turns:
-$$p_{out} = p_{win} \times (1 - p_{lose})^{D}$$
+$$p_{out} = p_{win} \times (1 - p_{lose})^{\sigma D}$$
+
+* **Previous (L4):** $p_{out}$ did not exist. Completing the objective earned the full reward, but the deadwood was still counted as at risk (Section 3).
+
+**$\sigma = 0$ is not the previous version.** It sets $p_{out} = p_{win}$, which also removes the deadwood from $\text{Penalty}_{later}$ in Section 3. The agent then stops caring about deadwood once the objective looks complete, which plays badly (Section 6).
+
+**Constraint:** $(1 - p_{lose})^{D}$ assumes deadwood can only leave by one discard per turn and that $p_{lose}$ stays fixed. In practice deadwood often becomes placeable as the table grows, and $p_{lose}$ changes every turn. It also uses the threat from 2.5, so any over-estimate there is compounded here.
 
 ---
 
@@ -71,6 +114,14 @@ $$EV = \text{Reward} - \text{Risk}$$
 
 $Opp$ adds, for each opponent, the value of cards they are known to hold plus their other cards at the average value of an unseen card.
 
+**Previous (L4):**
+$$\text{Penalty}_{later} = p_{win}\,D_{pts} + (1 - p_{win})\,T, \qquad \text{Reward} = (1 - p_{lose})\; p_{win}\; Opp$$
+In words: once the objective is complete the agent collected the full reward, and the deadwood counted as a penalty only if the round ended before it went out.
+
+In the current version, when the objective is complete but the agent fails to go out, it keeps its deadwood ($p_{win} - p_{out}$) and collects no reward.
+
+**Constraint:** this is a one-step heuristic, not a true expectation over the rest of the round. It mixes "if the round ends now" and "if it continues" with $p_{lose}$ for a single turn, then treats the rest of the round as one outcome. Making one ingredient more accurate (2.5 or 2.6) can make the overall balance *worse*, because the other parts were implicitly tuned around the old values. That is what the experiments show (Section 6).
+
 ---
 
 ## 4. Decisions (`select_action`)
@@ -80,6 +131,7 @@ $Opp$ adds, for each opponent, the value of cards they are known to hold plus th
 * **May-I:** the hand with the discard is evaluated with one extra draw (offset +1). The blind penalty card costs its average value unless the agent goes out:
 $$\text{Cost} = w \cdot N \cdot \text{avg unseen card value} \cdot (1 - p_{out})$$
 Call if $EV_{with\ card} - \text{Cost} > EV_{now}$.
+  * **Previous (L6):** $\text{Cost} = \text{avg unseen card value} \times p_{lose}$, i.e. only the chance the round ends next turn, and not counted per opponent. The average also counted every unseen Ace twice in the number of cards (but once in the points), slightly lowering it.
 * **Go down:** compare the EV of waiting with the EV after going down and placing every Key Card (evaluated on a look-ahead copy of the game, which also counts the new Key Cards this gives opponents). Melds are chosen as by the `HeuristicAgent` (least deadwood).
 
 ### Objective-first mode
@@ -95,21 +147,62 @@ Once it holds the objective (or is down) it uses the EV logic above.
 
 | Setting | Default | Meaning |
 | :--- | :--- | :--- |
-| `expected_horizon_3p`, `expected_horizon_4p` | 14.5, 10.9 | Expected round length in circuits. |
+| `expected_horizon_3p`, `expected_horizon_4p` | 14.5, 10.9 | Expected round length in circuits. Best found: about 25 (4 players). |
 | `min_horizon` | 3 | Fewest draws ever assumed to remain. |
 | `risk_weight` | 1.0 | Caution: weight on the agent's own penalty. |
 | `undown_threat` | 0.02 | Per-turn threat from an opponent who isn't down. |
+| `threat_scale` ($\theta$) | 1.0 | Multiplies the threat from a down opponent (0 = only an empty hand is a threat). |
+| `survival_weight` ($\sigma$) | 1.0 | Share of the deadwood turns the agent must survive to go out (0 = completing the objective counts as going out). |
 | `objective_first`, `pickup_ratio`, `may_i_ratio` | off, 1.1, 1.5 | Objective-first mode. |
 
 `tune_probabilistic.py` sweeps these settings on matched deals against `HeuristicAgent`s.
 
 ---
 
-# BayesianAgent (planned)
+## 6. Evidence so far (4 players, matched deals, point difference: lower is better)
 
-The `BayesianAgent` will extend the `ProbabilisticAgent` by replacing "unseen cards are spread evenly" with beliefs about where each card is. The design is in its class docstring (`agents.py`); in outline:
+**Head-to-head** (800 games each, seeds 5000–5799). Each row's score against the HeuristicAgent:
 
-* **Belief tensor:** suits × ranks × (players + stock + discard pile + table). Each cell is the expected number of copies of a card in that place. Each card's copies sum to 2, and each place's cards sum to its known card count.
-* **Updates:** an opponent's pickup raises the chance of related cards in their hand, through per-objective likelihood matrices (52 × 52); their discards lower it. Every update is followed by rebalancing so both sums still hold. The matrices are to be tuned by optimisation.
-* **Use:** the same EV engine, reading draw chances from the stock layer and threats from each opponent's layer. It adds defensive discards and Key Card placements that avoid unlocking opponents, or deliberately unlock one to make another bust.
-* **First step:** a counting-only `BeliefState` with no likelihood step: unseen cards spread evenly, using only what has been observed. It fixes the remaining bookkeeping (top discard, stock rebuilds) and gives a baseline that shows exactly what the Bayesian updates add.
+| Agent | vs HeuristicAgent | Game win |
+| :--- | :--- | :--- |
+| Previous maths, horizon 30 | −40.5 ± 11.6 | 35.2% |
+| Current maths, horizon 25 | −18.0 ± 11.6 | 27.1% |
+| HeuristicAgent (control) | 0 | 24.5% |
+
+**Leave-one-out** (800 games each, seeds 7000–7799, horizon 25). Each row undoes one change. A negative effect means undoing it helps, so the change was hurting:
+
+| Change undone | Effect of undoing |
+| :--- | :--- |
+| L1 laid cards subtracted | +5.5 ± 6.0 (the change helps a little) |
+| L2 minimum draws | −1.2 ± 5.0 (neutral) |
+| L3 exact probabilities | −0.4 ± 6.6 (neutral) |
+| **L4 going-out reward ($\sigma$)** | **−9.4 ± 7.1 (the change hurts)** |
+| **L5 threat formula ($\theta$)** | **−12.1 ± 6.2 (the change hurts)** |
+| L6 May-I cost | −2.7 ± 7.1 (neutral) |
+| All undone (previous maths) | −27.4 ± 8.2 |
+
+**What this means:** the two changes that make the agent more cautious (L4, L5) cost points; the bookkeeping fixes (L1, L2, L3, L6) are neutral or helpful. Against these opponents, an agent that plays to win does better than one that defends. This agrees with the objective-first experiments: chasing the objective single-mindedly nearly matches the best EV setting (+4.5 ± 15.1 points worse, not significant).
+
+**Threat and survival sweep** (800 games each, seeds 9000–9799, horizon 25). Each cell is the setting's score against the HeuristicAgent:
+
+| | $\sigma = 0$ | $\sigma = 0.5$ | $\sigma = 1$ |
+| :--- | :--- | :--- | :--- |
+| $\theta = 0$ | −11.7 | −36.7 | **−41.3** |
+| $\theta = 0.25$ | −4.4 | −12.7 | −11.8 |
+| $\theta = 0.5$ | 0.0 | −15.3 | −16.2 |
+| $\theta = 1$ (current) | +2.9 | −17.8 | −17.9 |
+
+* **Best: $\theta = 0$, $\sigma = 1$.** That is 23.4 ± 5.8 points per game better than the current agent, and level with the previous maths. In other words, ignore the threat from down opponents (until one has an empty hand), but keep the honest going-out reward.
+* **$\sigma = 0$ is bad at every threat level**, for the reason given in 2.6.
+* **Any threat from down opponents hurts.** Even $\theta = 0.25$ loses most of the gain. The threat estimate is not just too high; reacting to it at all makes the agent worse. Most likely, the reaction is too defensive: the agent breaks up melds to dump points, or holds back from going down, when opponents are less dangerous than the estimate says.
+* **Still to do:** confirm on new seeds, then re-tune the horizon with $\theta = 0$.
+
+### Objective-first results (400 games, horizon sweep)
+* Best: horizon 15, pickup 1.05, May-I 1.2. About level with EV mode at horizon 25.
+* May-I ratio 1.0 (call whenever the chance improves at all) is disastrous: about 90 points per game worse.
+
+---
+
+# BayesianAgent
+
+See `bayesian_agent_theory.md`.

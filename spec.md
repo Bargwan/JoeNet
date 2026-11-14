@@ -29,6 +29,8 @@ JoeNet builds computer players for **Joe**, a multiplayer imperfect-information 
 | `evaluate_arena.py` | Plays full games between agents and reports results for agent 0. |
 | `run_arena.py` | Command-line entry point for the arena. |
 | `probabilistic_agent_theory.md` | The maths behind `ProbabilisticAgent`. |
+| `heuristic_agent_theory.md` | The rules behind `HeuristicAgent`. |
+| `bayesian_agent_theory.md` | The planned `BayesianAgent` design. |
 | `tests/` | The test suite (Section 9). |
 
 ---
@@ -176,18 +178,20 @@ Every agent implements `select_action(state_id, view, legal)` and returns one of
 Picks a legal action at random.
 
 ### 7.2 `HeuristicAgent` (baseline)
+See [`heuristic_agent_theory.md`](heuristic_agent_theory.md) for the full rules and their limits.
+
 Rule-based play meant to resemble a basic human player:
 * **Pickup:** take the discard if it fits the table (when down or holding the objective) or helps the objective.
 * **May-I:** call if the discard completes another meld towards the objective; from Round 4 on, also if it is useful and the hand has 11 cards or fewer.
 * **Go down:** when it leaves 5 or fewer unplaceable cards, otherwise with a probability that rises with time and with opponents' threat. The melds chosen are those leaving the lowest penalty in hand after placing Key Cards (ties at random).
 * **Table play:** place every Key Card, preferring runs (chosen at random) to sets.
-* **Discard:** the card with the lowest synergy score.
+* **Discard:** a decision tree: keep cards in completed melds, then Key Cards (once the objective is held); while building, discard duplicates first (when only runs are needed), then the card furthest from a meld that can still be finished (judged only from the table and its own hand; a run is kept ahead of a set at the same distance); among those, the highest-penalty card, at random if several tie. It never takes a discard the tree wouldn't keep, and never discards the card it just took.
 
 ### 7.3 `ProbabilisticAgent`
 Chooses pickups, May-Is, going down and discards by expected value in penalty points. It uses exact draw probabilities over the turns expected to remain, the chance of going out (completing the objective, then shedding deadwood), and each opponent's chance of going out first. Table play is inherited from `HeuristicAgent`. An `objective_first` mode chases the objective before weighing points. See [`probabilistic_agent_theory.md`](probabilistic_agent_theory.md) for the formulas and settings.
 
 ### 7.4 `BayesianAgent` (planned)
-Not implemented yet; the class docstring holds the design. In outline:
+Not implemented yet; see [`bayesian_agent_theory.md`](bayesian_agent_theory.md) for the full design and open questions. In outline:
 * **Belief tensor:** suits × ranks × (players + stock + discard pile + table). Each cell is the expected number of copies of a card in that place; each card's copies sum to 2 and each player's layer sums to their hand size.
 * **Updates:** opponents' pickups and discards update their layers through per-objective likelihood matrices (52 × 52), followed by rebalancing. The matrices are to be tuned by optimisation.
 * **Decisions:** score the 208 possible sets and 44 possible runs by how likely the agent is to complete them, and use that for pickups, discards, May-Is, going down and placing Key Cards (including deciding when to unlock or deny opponents).
