@@ -640,11 +640,16 @@ class ProbabilisticAgent(HeuristicAgent):
         drawing from the stock, each followed by the best discard, so the two real
         options are compared on equal terms. The stock average is weighted by each
         unseen card's copies (the top discard excluded). To keep it fast:
-        - after adding a card, only discarding that card or one of the current
-          hand's 3 best discards is tried;
+        - taking the discard is worked out exactly as the turn will play it (every
+          discard tried, and going down in the best way if possible), but for a
+          stock card only discarding that card or one of the current hand's 3 best
+          discards is tried;
         - cards that can't matter (not a Key Card and, while not down, sharing no
           rank with a held card and not within 3 ranks of one in its suit) are
           grouped by penalty value and evaluated once per group;
+        - if the hand with the card holds the objective (and the agent isn't down),
+          going down this turn in the best way is also tried (_best_go_down), and
+          the card is worth the better of staying up and going down;
         - it stops as soon as the stock is sure to win. A drawn card can always be
           discarded again, so no stock card is worth less than the current hand:
           if the discard is no better than the current hand the stock wins at once,
@@ -661,17 +666,35 @@ class ProbabilisticAgent(HeuristicAgent):
             drops.append((evaluate(without), s, r))
         best_drops = sorted(drops, reverse=True)[:3]
 
+        req_sets, req_runs = view.objective
+        can_go_down = not view.me.is_down
+
         def best_after(suit, rank):
+            """A stock card's EV: kept (with one of the best discards) or discarded."""
             best = keep_all
             for _, ds, dr in best_drops:
                 tensor = hand_tensor.copy()
                 add_card(tensor, suit, rank)
                 remove_card(tensor, ds, dr)
                 best = max(best, evaluate(tensor))
+            if can_go_down:
+                with_card = hand_tensor.copy()
+                add_card(with_card, suit, rank)
+                if find_melds(with_card, req_sets, req_runs) is not None:
+                    best = max(best, self._down_this_turn_ev(view, player_idx, suit, rank))
             return best
 
+        # Taking the discard is worked out exactly as the rest of the turn will
+        # play it: on a copy of the game after the pickup, the better of waiting
+        # (with the best of every discard) and going down in the best way.
         top_suit, top_rank = int(discard_top.suit), int(discard_top.rank)
-        take_ev = best_after(top_suit, top_rank)
+        future = view.lookahead()
+        future.execute_pickup_discard()
+        taken = future.players[player_idx].private_hand
+        take_ev = self._best_discard_ev(taken, PlayerView(future, player_idx), player_idx)
+        if can_go_down and find_melds(taken, req_sets, req_runs) is not None:
+            down_ev, _ = self._best_go_down(future, player_idx)
+            take_ev = max(take_ev, down_ev)
         if take_ev <= keep_all:
             return False
 
@@ -715,6 +738,74 @@ class ProbabilisticAgent(HeuristicAgent):
         for i, (copies, _) in enumerate(candidates):
             stock_ev += copies * values[i]
         return take_ev > stock_ev / total
+
+    def _best_discard_ev(self, hand_tensor, view, player_idx):
+        """
+        EV of the hand after its best discard (every card tried). An empty hand
+        has nothing to discard, so it is evaluated as it is (the agent is out).
+        """
+        best = -float('inf')
+        for s, r, _ in faces(hand_tensor):
+            remaining = hand_tensor.copy()
+            remove_card(remaining, s, r)
+            best = max(best, self._evaluate_hand_state(remaining, view, player_idx))
+        if best == -float('inf'):
+            return self._evaluate_hand_state(hand_tensor, view, player_idx)
+        return best
+
+    def _best_go_down(self, future, player_idx, options=None):
+        """
+        The best way to go down now, as (EV, GoDown), or (None, None) if the player
+        can't. `future` is a look-ahead copy of the game with the player's hand
+        before this turn's discard. Each way of going down (`options`, or every
+        legal one) is followed by placing every Key Card and then the best discard,
+        and the one with the highest EV is kept (the first, on a tie). Used by the
+        pickup, the go-down-or-wait decision and the choice of melds, so they agree.
+        """
+        if options is None:
+            options = [a for a in future.legal_actions(player_idx, 'go_down_decision')
+                       if isinstance(a, GoDown)]
+        best_ev, best_option = None, None
+        for option in options:
+            trial = future.clone()
+            trial.go_down(player_idx, list(option.melds))
+            trial._place_key_cards(player_idx)
+            ev = self._best_discard_ev(trial.players[player_idx].private_hand,
+                                       PlayerView(trial, player_idx), player_idx)
+            if best_ev is None or ev > best_ev:
+                best_ev, best_option = ev, option
+        return best_ev, best_option
+
+    def _down_this_turn_ev(self, view, player_idx, suit, rank):
+        """
+        EV of drawing this card from the stock and going down at once in the best
+        way (_best_go_down), worked out on a look-ahead copy.
+        """
+        future = view.lookahead()
+        card = self._take_hidden_card(future, player_idx, suit, rank)
+        future.players[player_idx].receive_cards([card])
+        ev, _ = self._best_go_down(future, player_idx)
+        return -float('inf') if ev is None else ev
+
+    @staticmethod
+    def _take_hidden_card(future, player_idx, suit, rank):
+        """
+        Removes a copy of this card from the cards the player can't see in a
+        look-ahead copy and returns it, so the copy keeps every card exactly once:
+        from the stock if there, otherwise from an opponent's hand (who gets the
+        top stock card instead, keeping their hand size).
+        """
+        for i, card in enumerate(future.deck):
+            if int(card.suit) == suit and int(card.rank) == rank:
+                return future.deck.pop(i)
+        for i, other in enumerate(future.players):
+            if i != player_idx and any(int(c.suit) == suit and int(c.rank) == rank
+                                       for c in other.hand_list):
+                card = other.remove_card(suit, rank)
+                if future.deck:
+                    other.receive_cards([future.deck.pop()])
+                return card
+        return Card(Suit(suit), Rank(rank))
 
     # ==========================================
     # HAND EVALUATION
@@ -837,11 +928,13 @@ class ProbabilisticAgent(HeuristicAgent):
         Cards. Worked out once per view and reused, since nothing changes while one
         decision is made (select_action clears it).
         """
-        facts = self._facts
-        if facts is None or facts['view'] is not view:
+        if self._facts is None:
+            self._facts = {}
+        facts = self._facts.get(id(view))
+        if facts is None:  # the entry keeps the view alive, so its id can't be reused
             facts = {'view': view, 'belief': BeliefState(view),
                      'key': [[view.is_key_card(s, r) for r in range(14)] for s in range(4)]}
-            self._facts = facts
+            self._facts[id(view)] = facts
         return facts
 
     def _is_key(self, view, suit, rank):
@@ -1052,24 +1145,14 @@ class ProbabilisticAgent(HeuristicAgent):
         elif state_id == 'go_down_decision':
             if any(isinstance(a, GoDown) for a in legal):
 
-                # Option A: Wait (Sandbag). Our EV relies on keeping the table locked.
-                wait_ev = self._evaluate_hand_state(hand_tensor, view, player_idx)
-
-                # Option B: Go Down. We simulate physically placing the melds.
-                hypo_ctx = view.lookahead()
-                hypo_ctx.auto_place_cards(player_idx)
-                hypo_hand_tensor = hypo_ctx.players[player_idx].private_hand
-
-                # Re-evaluate. The engine will notice our deadwood dropped, BUT it will also
-                # detect the new 'sparks' on the table and spike the opponents' Avalanche Threat!
-                go_down_ev = self._evaluate_hand_state(hypo_hand_tensor,
-                                                       PlayerView(hypo_ctx, player_idx),
-                                                       player_idx)
-
-                # If unlocking the table destroys our reward probability more than it
-                # saves us in penalty risk, the bot will naturally choose to sandbag!
+                # Both options are scored after this turn's best discard, as in the
+                # pickup: waiting keeps the table locked, going down (in the best
+                # way) sheds cards but opens the table to opponents.
+                wait_ev = self._best_discard_ev(hand_tensor, view, player_idx)
+                options = [a for a in legal if isinstance(a, GoDown)]
+                go_down_ev, best = self._best_go_down(view.lookahead(), player_idx, options)
                 if go_down_ev > wait_ev:
-                    return self._choose_go_down(view, player_idx, legal)
+                    return best
             return Wait()
 
         # ==========================================

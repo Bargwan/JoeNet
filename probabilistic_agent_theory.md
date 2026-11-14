@@ -131,7 +131,9 @@ In the current version, when the objective is complete but the agent fails to go
   * **Take the discard:** the EV with the known top card.
   * **Draw from the stock:** the EV averaged over the unseen cards, weighted by their copies.
 
-  Take the discard only if it is strictly better. To keep this fast, after adding a card only discarding it or one of the hand's 3 best discards is tried. Cards that can't matter (not a Key Card and, while not down, sharing no rank with a held card and not within 3 ranks of one in its suit) are grouped by penalty value, with one evaluation per group.
+  Both options include **going down this turn** when the card completes the objective: the card is worth the better of waiting and going down in the best way (see *Go down*).
+
+  Take the discard only if it is strictly better. Taking the discard is worked out exactly as the turn will then play it, on a look-ahead copy of the game after the pickup, with every discard tried. For a stock card, to keep this fast, only discarding it or one of the hand's 3 best discards is tried. Cards that can't matter (not a Key Card and, while not down, sharing no rank with a held card and not within 3 ranks of one in its suit) are grouped by penalty value, with one evaluation per group.
 
   It also stops as soon as the stock is sure to win. A drawn card can always be discarded again, so no stock card is worth less than the current hand. If the discard is no better than the current hand, it draws from the stock at once (about 60% of pickups). Otherwise cards not yet evaluated count at the current hand's value.
   * **Previous:** take the discard if its EV beat the *unchanged* hand by at least 1 point. That isn't an option the agent has, so almost any card cheaper than its worst card looked like an improvement. It took the discard on 33% of turns; it now takes it on 20%, and plays 10.9 ± 10.2 points per game better (800 matched deals).
@@ -139,7 +141,9 @@ In the current version, when the objective is complete but the agent fails to go
 $$\text{Cost} = w \cdot N \cdot \text{avg unseen card value} \cdot (1 - p_{out})$$
 Call if $EV_{with\ card} - \text{Cost} > EV_{now}$.
   * **Previous (L6):** $\text{Cost} = \text{avg unseen card value} \times p_{lose}$, i.e. only the chance the round ends next turn, and not counted per opponent. The average also counted every unseen Ace twice in the number of cards (but once in the points), slightly lowering it.
-* **Go down:** compare the EV of waiting with the EV after going down and placing every Key Card (evaluated on a look-ahead copy of the game, which also counts the new Key Cards this gives opponents). Melds are chosen as by the `HeuristicAgent` (least deadwood).
+* **Go down** (`_best_go_down`): one calculation, shared by the pickup, the go-down-or-wait decision and the choice of melds, so the agent does what its pickup assumed. Every legal way of going down is tried on a look-ahead copy of the game: lay the melds, place every Key Card, then make the best discard (if no card is left, the agent is out). The best EV and its melds are kept. The agent goes down, with those melds, if that beats waiting and making the best discard. Both options are scored after the discard because every turn ends with one. The look-ahead also counts the new Key Cards going down gives opponents.
+  * **Previous:** waiting was compared with going down using the *first* melds found, both scored before the discard, and the melds were then chosen separately by least deadwood. The pickup didn't consider going down at all.
+  * **Effect** (800 matched deals, seeds 52000–52799): 11.5 ± 7.9 points per game better than without it, a game win of 26.5% (the HeuristicAgent control: 25.5%), and the agent took a card and discarded it the same turn twice in 800 games (previously 8). Same speed (3.6 s per game).
 
 ### Objective-first mode
 With `objective_first=True`, until the agent holds the objective it ignores points and opponents:
