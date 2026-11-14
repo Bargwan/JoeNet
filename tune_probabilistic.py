@@ -10,7 +10,7 @@ Examples (4 players, 200 games per setting):
     # sweep the risk weight
     uv run python tune_probabilistic.py --risk 0.5 1 1.5
     # tune how cautious the expected-value formula is
-    uv run python tune_probabilistic.py --survival-weight 0 0.5 1 --undown-threat 0.01 0.02 0.05
+    uv run python tune_probabilistic.py --survival-weight 0 0.5 1 --undown-threat 0.02 0.065 0.1
     # compare the expected-value mode with objective-first mode
     uv run python tune_probabilistic.py --focus ev objective --pickup-ratio 1.05 1.2 \
         --may-i-ratio 1.2 2
@@ -33,7 +33,7 @@ from tqdm import tqdm
 from agents import HeuristicAgent, ProbabilisticAgent
 from evaluate_arena import TournamentConfig, _worker_simulate_single_game
 
-DEFAULTS = {'risk': 1.0, 'pickup_ratio': 1.1, 'may_i_ratio': 1.5, 'undown_threat': 0.02, 'survival_weight': 1.0}
+DEFAULTS = {'risk': 1.0, 'pickup_ratio': 1.1, 'may_i_ratio': 1.5, 'undown_threat': 0.065, 'survival_weight': 1.0}
 CONTROL = 'Heuristic (control)'
 
 

@@ -71,7 +71,7 @@ A May-I is evaluated with one extra turn: its blind stock card is one more chanc
 ### 2.5 Opponent threat (`_calculate_avalanche_threat`, `_unlock_threat`)
 $p_{lose}$ is the chance some opponent goes out on their next turn:
 $$p_{lose} = 1 - \prod_{\text{opponents}} (1 - t), \quad \text{clipped to } [0.01, 0.99]$$
-An opponent who isn't down: $t = $ `undown_threat` (0.02).
+An opponent who isn't down: $t = $ `undown_threat` (0.065, tuned; Section 6).
 
 **A down opponent** holding $h$ cards goes out if they can place $h$ of their $h + 1$ cards (their hand plus the card they take) and discard the last. The cards they hold weren't placeable when they last played (they would have placed them), so they become placeable only as the table changes. On a table of sets only, that can't happen; on runs, each extension exposes the next card along (the "avalanche").
 
@@ -172,7 +172,7 @@ Once it holds the objective (or is down) it uses the EV logic above.
 | Setting | Default | Meaning |
 | :--- | :--- | :--- |
 | `risk_weight` | 1.0 | Caution: weight on the agent's own penalty. |
-| `undown_threat` | 0.02 | Per-turn threat from an opponent who isn't down. |
+| `undown_threat` | 0.065 | Per-turn threat from an opponent who isn't down (tuned; Section 6). |
 | `survival_weight` ($\sigma$) | 1.0 | Share of the deadwood turns the agent must survive to go out (0 = completing the objective counts as going out). |
 | `objective_first`, `pickup_ratio`, `may_i_ratio` | off, 1.1, 1.5 | Objective-first mode. |
 
@@ -202,7 +202,7 @@ In every band from 20% to 80% the actual rate is within 5 points of the predicti
 | Horizon model, horizon 25 | 23.1% | −9.6 ± 12.1 | 0 |
 | **Availability model** | **37.5%** | **−53.2 ± 11.7** | **−43.6 ± 11.0** |
 
-Nothing was tuned for this: the threat and survival settings are still at their defaults, which were chosen with the horizon model.
+Nothing was tuned for this: the threat and survival settings were still at their horizon-model defaults (since tuned; see the settings sweep below).
 
 ### The unlock threat (800 games, seeds 52000–52799)
 
@@ -215,6 +215,28 @@ Nothing was tuned for this: the threat and survival settings are still at their 
 The unlock threat is now the only threat from down opponents; `threat_scale` is gone. It plays about as well as ignoring down opponents altogether, but is well calibrated rather than blind (Section 2.5).
 
 **Deadwood unlocked by others** (Section 2.6; same deals): 2.7 ± 8.9 points per game better than without it (game win 38.4%), within noise. Run ends grow in only 2–4% of turns, so the cards it counts are rare. Kept for consistency with the threat, which uses the same rate.
+
+### Settings sweep with the availability model
+One setting at a time, against the defaults then (risk 1, $\sigma = 1$, `undown_threat` 0.02). Screens of 400 games (seeds 9000–9399; the higher threat values on 9400–9799), then a confirmation on 800 fresh games (seeds 10000–10799). "vs defaults" is matched; positive is worse.
+
+| Setting | vs defaults | Verdict |
+| :--- | :--- | :--- |
+| `risk_weight` 0.5 / 0.75 / 1.25 / 1.5 | +6.1 / −3.6 / −3.8 / −3.8 (± 11–14) | No measurable effect; kept at 1. |
+| $\sigma$ 0.5 / 0.75 / 1.25 | +25.4 / +8.9 / +1.8 (± 13–14) | Below 1 hurts; 1.25 level; kept at 1. |
+| `undown_threat` 0 / 0.01 / 0.05 | +60.3 / +23.7 / −25.3 (± 13–14) | At 0 the agent is no better than the HeuristicAgent. |
+| `undown_threat` 0.05 / 0.08 / 0.12 / 0.2 | −22.5 / −24.3 / −11.2 / +34.8 (± 15) | Best between 0.05 and 0.08. |
+
+**Confirmation** (800 games, seeds 10000–10799):
+
+| `undown_threat` | Game win | vs HeuristicAgent | vs 0.02 |
+| :--- | :--- | :--- | :--- |
+| 0.02 (previous default) | 41.0% | −66.3 ± 11.2 | 0 |
+| 0.05 | 43.8% | −82.9 ± 11.3 | −16.6 ± 10.3 |
+| **0.065 (new default)** | **49.4%** | **−88.3 ± 11.3** | **−22.0 ± 10.3** |
+| 0.08 | 48.0% | −87.2 ± 11.2 | −20.8 ± 10.4 |
+
+* **`undown_threat` is the setting that matters**, and the old result reversed: with the horizon model ignoring the threat was best; with the availability model's sharper $p_{win}$, the agent needs a real sense that undown opponents can go down and out, or it holds deadwood too long. 0.065 is the middle of the best range; 0.05–0.08 are within noise of each other.
+* The HeuristicAgent control won 23.4% (an even share is 25%); the agent wins almost half its games.
 
 ### Earlier results (horizon model)
 The results below were all with the horizon model, so they describe settings tuned around its errors and need re-running with the availability model.
@@ -253,7 +275,7 @@ The results below were all with the horizon model, so they describe settings tun
 * **Best: $\theta = 0$, $\sigma = 1$.** That is 23.4 ± 5.8 points per game better than the current agent, and level with the previous maths. In other words, ignore the threat from down opponents (until one has an empty hand), but keep the honest going-out reward.
 * **$\sigma = 0$ is bad at every threat level**, for the reason given in 2.6.
 * **Any threat from down opponents hurts.** Even $\theta = 0.25$ loses most of the gain. The threat estimate is not just too high; reacting to it at all makes the agent worse. Most likely, the reaction is too defensive: the agent breaks up melds to dump points, or holds back from going down, when opponents are less dangerous than the estimate says.
-* **Still to do:** re-run with the availability model.
+* **Re-run with the availability model:** done (settings sweep above); its threat for undown opponents now matters most.
 
 ### Objective-first results (400 games, horizon sweep)
 * Best: horizon 15, pickup 1.05, May-I 1.2. About level with EV mode at horizon 25.
