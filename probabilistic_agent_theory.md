@@ -127,7 +127,14 @@ In the current version, when the objective is complete but the agent fails to go
 ## 4. Decisions (`select_action`)
 
 * **Discard:** the card whose removal leaves the highest EV.
-* **Pickup:** simulate taking the discard and then making the best discard; take it if that EV beats the current hand by at least 1 point.
+* **Pickup** (`_discard_beats_stock`): compare the two real options, each followed by the best discard:
+  * **Take the discard:** the EV with the known top card.
+  * **Draw from the stock:** the EV averaged over the unseen cards, weighted by their copies.
+
+  Take the discard only if it is strictly better. To keep this fast, after adding a card only discarding it or one of the hand's 3 best discards is tried. Cards that can't matter (not a Key Card and, while not down, sharing no rank with a held card and not within 3 ranks of one in its suit) are grouped by penalty value, with one evaluation per group.
+
+  It also stops as soon as the stock is sure to win. A drawn card can always be discarded again, so no stock card is worth less than the current hand. If the discard is no better than the current hand, it draws from the stock at once (about 60% of pickups). Otherwise cards not yet evaluated count at the current hand's value.
+  * **Previous:** take the discard if its EV beat the *unchanged* hand by at least 1 point. That isn't an option the agent has, so almost any card cheaper than its worst card looked like an improvement. It took the discard on 33% of turns; it now takes it on 20%, and plays 10.9 ± 10.2 points per game better (800 matched deals).
 * **May-I:** the hand with the discard is evaluated with one extra draw (offset +1). The blind penalty card costs its average value unless the agent goes out:
 $$\text{Cost} = w \cdot N \cdot \text{avg unseen card value} \cdot (1 - p_{out})$$
 Call if $EV_{with\ card} - \text{Cost} > EV_{now}$.

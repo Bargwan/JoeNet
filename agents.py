@@ -634,17 +634,21 @@ class ProbabilisticAgent(HeuristicAgent):
         # Weights are divided by 100, so multiply back to get points
         return (np.sum(available * weights) / total_unknown_cards) * 100.0
 
-    def _pickup_options_ev(self, view, hand_tensor, player_idx, discard_top):
+    def _discard_beats_stock(self, view, hand_tensor, player_idx, discard_top):
         """
-        (EV of taking the top discard, expected EV of drawing from the stock),
-        each after the best discard, so the two real options are compared on equal
-        terms. The stock average is weighted by each unseen card's copies (the top
-        discard excluded). To keep it fast:
+        True if taking the top discard has a higher EV than the expected EV of
+        drawing from the stock, each followed by the best discard, so the two real
+        options are compared on equal terms. The stock average is weighted by each
+        unseen card's copies (the top discard excluded). To keep it fast:
         - after adding a card, only discarding that card or one of the current
           hand's 3 best discards is tried;
         - cards that can't matter (not a Key Card and, while not down, sharing no
           rank with a held card and not within 3 ranks of one in its suit) are
-          grouped by penalty value and evaluated once per group.
+          grouped by penalty value and evaluated once per group;
+        - it stops as soon as the stock is sure to win. A drawn card can always be
+          discarded again, so no stock card is worth less than the current hand:
+          if the discard is no better than the current hand the stock wins at once,
+          and otherwise cards not yet evaluated count at the current hand's value.
         """
         def evaluate(tensor):
             return self._evaluate_hand_state(tensor, view, player_idx)
@@ -668,16 +672,19 @@ class ProbabilisticAgent(HeuristicAgent):
 
         top_suit, top_rank = int(discard_top.suit), int(discard_top.rank)
         take_ev = best_after(top_suit, top_rank)
+        if take_ev <= keep_all:
+            return False
 
         unseen = self._get_available_tensor(view, hand_tensor, player_idx)[:, :13].astype(float)
         unseen[top_suit, top_rank] = max(0.0, unseen[top_suit, top_rank] - 1)
         total = unseen.sum()
         if total == 0:
-            return take_ev, keep_all
+            return take_ev > keep_all
 
+        # The stock's cards: each that matters, then one per group of those that don't
         is_down = view.me.is_down
         held = [(s, r) for s, r, _ in faces(hand_tensor) if r < 13]
-        stock_ev = 0.0
+        candidates = []  # [copies, (suit, rank)]
         groups = {}  # penalty value -> [copies, a representative card]
         for s in range(4):
             for r in range(13):
@@ -687,13 +694,27 @@ class ProbabilisticAgent(HeuristicAgent):
                 matters = self._is_key(view, s, r) or (not is_down and any(
                     hr == r or (hs == s and _run_distance(hr, r) <= 3) for hs, hr in held))
                 if matters:
-                    stock_ev += copies * best_after(s, r)
+                    candidates.append([copies, (s, r)])
                 else:
-                    group = groups.setdefault(view.config.card_penalty(r), [0.0, (s, r)])
-                    group[0] += copies
-        for copies, (s, r) in groups.values():
-            stock_ev += copies * best_after(s, r)
-        return take_ev, stock_ev / total
+                    groups.setdefault(view.config.card_penalty(r), [0.0, (s, r)])[0] += copies
+        candidates += groups.values()
+
+        # Evaluate the heaviest first, stopping once the stock is sure to win
+        values = {}
+        remaining = total
+        evaluated = 0.0
+        for i in sorted(range(len(candidates)), key=lambda i: -candidates[i][0]):
+            copies, card = candidates[i]
+            values[i] = best_after(*card)
+            evaluated += copies * values[i]
+            remaining -= copies
+            if (evaluated + remaining * keep_all) / total >= take_ev:
+                return False
+        # Summed in a fixed order, so the result never depends on the evaluation order
+        stock_ev = 0.0
+        for i, (copies, _) in enumerate(candidates):
+            stock_ev += copies * values[i]
+        return take_ev > stock_ev / total
 
     # ==========================================
     # HAND EVALUATION
@@ -941,7 +962,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
         - Discard Phase: Simulates the EV of the hand *after* dropping every legally discardable card.
         - Pickup Phase: Compares taking the top discard with the expected EV of a
-          stock draw, each followed by the best discard (_pickup_options_ev).
+          stock draw, each followed by the best discard (_discard_beats_stock).
         - May-I Phase: Compares baseline EV against the EV of expanding the hand,
           minus the dynamic expected risk of the blind stock card.
         - Go Down Phase: Compares the EV of waiting with the EV of going down and
@@ -991,9 +1012,7 @@ class ProbabilisticAgent(HeuristicAgent):
         # ==========================================
         elif state_id == 'pickup_decision' and discard_top:
             if PickDiscard() in legal:
-                take_ev, stock_ev = self._pickup_options_ev(view, hand_tensor, player_idx,
-                                                            discard_top)
-                if take_ev > stock_ev:
+                if self._discard_beats_stock(view, hand_tensor, player_idx, discard_top):
                     return PickDiscard()
             return PickStock()
 
