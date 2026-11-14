@@ -131,6 +131,80 @@ The gaps between them answer the question:
 
 The `BayesianAgent` is expected to beat the `ProbabilisticAgent`, and with this design any difference is due to the belief alone.
 
+### Calibration of today's odds (stage 2, first step)
+400 games (seeds 60000–60399), a `ProbabilisticAgent` (horizon 25) against three `HeuristicAgent`s. At the start of each of its turns, while it didn't yet hold the objective, its $p_{win}$ was logged (25,472 predictions). Each was compared with whether it went on to hold the objective that round.
+
+| | Average predicted $p_{win}$ | Actually completed | AUC |
+| :--- | :--- | :--- | :--- |
+| Honest horizon (10.9 circuits) | 8.5% | 53% | 0.75 |
+| Tuned horizon (25) | 31.6% | 53% | 0.74 |
+
+* **Far too pessimistic.** At the honest horizon, hands given under 1% completed 32% of the time.
+* **The horizon only rescales.** It can't fix the shape of the error. At horizon 25 the odds are too low in the middle (predicted 15%, actual 57%) and too high at the top (predicted 94%, actual 70%), because the round may end before the agent finishes. Both horizons rank hands equally well (AUC: the chance a hand that completed was rated above one that didn't).
+* **Where the cards come from.** These are the cards gained after the deal and later laid when going down:
+
+  | Route | Share of those cards | Laid per card taken |
+  | :--- | :--- | :--- |
+  | Stock draw | 43% | 12% |
+  | Upstream discard | 30% | 32% |
+  | May-I discard | 21% | 61% |
+  | May-I's stock card | 6% | 19% |
+
+  Discards supplied over half of them, and today's model counts only the stock. The horizon has been standing in for the discard routes.
+
+### The availability model (proposed formulas)
+
+**Notation**
+* $c$: one card the agent needs (suit and rank). $a(c)$: its copies the agent could still get (unseen, or the top discard).
+* $e_\ell(c)$: the belief tensor's expected copies of $c$ in layer $\ell$ (an opponent $j$, or the stock). $h_j$: opponent $j$'s hand size. $S$: the stock size.
+* $k$: how many more turns the agent gets before the round ends. $M$: May-Is it has left this round (0 once down).
+
+**1. How long the round lasts.** $P(k)$, the chance the agent gets exactly $k$ more turns, is read from a table measured from simulated games, by round and circuits already played (and later by how many opponents are down). This replaces the horizon: there is no optimism setting.
+
+**2. Chances per turn.** In each turn, the agent gets a chance at $c$ from four routes:
+
+* **Upstream discard.** The upstream player $u$ discards one of their $h_u + 1$ cards (hand plus draw). The chance it is $c$:
+$$q_{up}(c) = \frac{w_u(c)}{\sum_{c'} w_u(c')}, \qquad w_j(c) = \big(e_j(c) + \tfrac{e_{stock}(c)}{S}\big)\,\kappa_j(c)$$
+$\kappa_j(c)$ is how disposable $c$ is to opponent $j$ (Section 4, *Three beliefs*). Counting-only: $\kappa = 1$, so the discard is a random unseen card. Truth: near 0 if $c$ fits $j$'s partial melds, otherwise 1. Inferred: in between. The agent is the active player for this discard, so no one can intercept it.
+* **Stock draw.** Taken when the upstream discard isn't wanted:
+$$q_{stock}(c) = \Big(1 - \sum_{c' \text{ needed}} q_{up}(c')\Big)\,\frac{e_{stock}(c)}{S}$$
+With the truth belief, $e_{stock}$ is exact but the order is unknown, so the formula is the same.
+* **May-I discard**, from each other opponent $j$ (whose discard the agent doesn't receive as the active player). Only while $M > 0$:
+$$q_{may}(c) = \sum_{j \ne u} q_j(c)\,(1 - \alpha_{j+1}(c)) \prod_{m \text{ before the agent}} (1 - \beta_m(c))$$
+$q_j(c)$: as $q_{up}$, for opponent $j$. $\alpha_{j+1}(c)$: the chance the active player (the one after $j$) takes it. $\beta_m(c)$: the chance a player ahead of the agent in the May-I queue calls for it. Counting-only: $\alpha$, $\beta$ are the measured average rates. Truth or inferred: higher if $c$ fits that player's melds.
+* **The May-I's stock card.** Each May-I also draws a blind stock card, which may be one the agent needs: one more stock chance, $e_{stock}(c)/S$, for each expected May-I.
+
+$$q(c) = q_{up}(c) + q_{stock}(c) + q_{may}(c) + q_{may\,stock}(c)$$
+
+**3. Over $k$ turns.** Each copy of $c$ is taken to arrive independently, with
+$$\pi_k(c) = 1 - \exp\!\Big(-\frac{k\,q(c)}{a(c)}\Big)$$
+per copy (a Poisson approximation: chances are small and spread over many turns).
+* **Run:** every missing card: $P_k(\text{run}) = \prod_{c\ \text{missing}} \big(1 - (1 - \pi_k(c))^{a(c)}\big)$.
+* **Set:** at least $d$ more copies of the rank, from the copies in every suit (exact, by summing over which copies arrive).
+* **Turn budget:** the agent gains at most one card per turn plus one per May-I, so if the objective's melds need more than $k + M$ cards in total, $P_k = 0$.
+
+**4. The chance of completing the objective.** The objective's melds share the same $k$, so:
+$$p_{win} = \sum_k P(k) \prod_{\text{chosen melds}} P_k(\text{meld})$$
+The melds are chosen greedily as today (`probabilistic_agent_theory.md`, Section 2.4). The rest of the EV formula is unchanged.
+
+**Parameters**, all measured from simulated games for the counting-only version:
+* the round-length table $P(k)$;
+* $\alpha$: how often an active player takes the top discard;
+* $\beta$: how often an eligible player calls May-I;
+* how often the agent itself calls May-I (for the May-I stock card).
+
+**What it replaces:** the horizon (`expected_horizon_3p/4p`, `min_horizon`), and the May-I's "+1 draw" offset (the extra card is now the May-I's own stock card).
+
+**Tests before it is kept:**
+1. **Calibration:** run the check above. Predicted $p_{win}$ should match the actual rate in every band without any optimism setting, and its AUC should beat 0.75.
+2. **Play:** matched deals against the current `ProbabilisticAgent` (horizon 25).
+
+**Known simplifications:**
+* the chances per turn are treated as fixed for the rest of the round;
+* the stock is never rebuilt;
+* cards count as independent (apart from the turn budget);
+* the meld choice stays greedy.
+
 ### Rules for the experiments
 * **The truth view is for experiments only.** It needs a privileged view of the game that no agent in a real game (the planned Godot game) may use.
 * **The stock's order stays unknown.** An agent that also knew it would set an absolute ceiling, but no inference could reach it, so it says little about what the `BayesianAgent` could achieve.
