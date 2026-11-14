@@ -200,7 +200,7 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 * the chances per turn are treated as fixed for the rest of the round;
 * the stock is never rebuilt;
 * cards arrive independently, and sets and runs are independent (apart from the turn budget);
-* the plan that decides which cards are deadwood is still greedy.
+* the plan that decides which cards are deadwood is greedy (an exhaustive joint-chance plan didn't play better; see the ProbabilisticAgent doc, Section 6).
 
 ### Rules for the experiments
 * **The truth view is for experiments only.** It needs a privileged view of the game that no agent in a real game (the planned Godot game) may use.

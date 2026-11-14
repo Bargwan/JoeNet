@@ -58,7 +58,7 @@ Players switch to whichever melds come together, so **every meld the cards could
 $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 Sets and runs are treated as independent (slightly optimistic, as they can't share a card). $P_k$ is 0 for any $k$ too short to gain the cards the plan below still needs: one card per turn, plus two per May-I.
 
-**The plan** (which cards are meant for melds, so the rest is deadwood, $D$) is chosen greedily: the seed (partial meld) with the best average chance over the turns left, its cards set aside, and so on until the objective's melds are covered. The copies still to be had are counted from the whole hand, so a card set aside for one meld isn't drawable for the next.
+**The plan** (which cards are meant for melds, so the rest is deadwood, $D$) is chosen greedily: the seed (partial meld) with the best average chance over the turns left, its cards set aside, and so on until the objective's melds are covered. The copies still to be had are counted from the whole hand, so a card set aside for one meld isn't drawable for the next. An exhaustive search for the plan with the best joint chance was tried and didn't help (Section 6).
 
 A May-I is evaluated with one extra turn: its blind stock card is one more chance.
 
@@ -237,6 +237,21 @@ One setting at a time, against the defaults then (risk 1, $\sigma = 1$, `undown_
 
 * **`undown_threat` is the setting that matters**, and the old result reversed: with the horizon model ignoring the threat was best; with the availability model's sharper $p_{win}$, the agent needs a real sense that undown opponents can go down and out, or it holds deadwood too long. 0.065 is the middle of the best range; 0.05–0.08 are within noise of each other.
 * The HeuristicAgent control won 23.4% (an even share is 25%); the agent wins almost half its games.
+
+### Greedy plan check
+Is the greedy plan good enough? For 5,514 hands the agent evaluated in 100 games (seeds 11000–11099), every combination of partial melds meeting the objective was listed (about 250 per hand) and ranked by the plan's joint chance (product of the seeds' average chances). Greedy picked a different plan on 18% of hands: 0–4.5% of all-sets or all-runs hands but 24–44% of mixed objectives, where committing to the strongest set first takes a card a run in that suit needed.
+
+Choosing the plan by EV instead is not a fair yardstick: $p_{win}$ counts every meld whatever the plan, so the plan only labels the deadwood, and maximising EV would just call the high cards "planned".
+
+**Play** (400 matched games, seeds 13000–13399), the joint-chance plan (exhaustive search with pruning) against greedy:
+
+| Seat 0 | Game win | vs HeuristicAgent | vs greedy | Time per game |
+| :--- | :--- | :--- | :--- | :--- |
+| HeuristicAgent (control) | 29.2% | 0 | | 1.2 s |
+| **Greedy plan (kept)** | **49.5%** | **−81.1 ± 17.6** | **0** | **10.5 s** |
+| Joint-chance plan | 49.5% | −71.8 ± 17.4 | +9.2 ± 13.5 | 21.4 s |
+
+No gain at twice the cost: the different deadwood label rarely changes the card discarded or kept. A better plan would need a different criterion (expected deadwood over the ways the hand could complete), not a wider search.
 
 ### Earlier results (horizon model)
 The results below were all with the horizon model, so they describe settings tuned around its errors and need re-running with the availability model.
