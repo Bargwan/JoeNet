@@ -10,13 +10,17 @@ availability_params.json:
   when they may.
 - may_i_rate (beta): per round, how often an eligible player calls May-I when
   offered one.
+- run_end_rate (epsilon): per round, the chance an open run end on the table is
+  extended during one player's turn (by any player).
 
 The games are the usual test match-up: a ProbabilisticAgent in seat 0 against
 HeuristicAgents. (The committed parameters were measured with the earlier,
 horizon-based ProbabilisticAgent, set to 25 circuits.) The rates come from the
 HeuristicAgents only, since they describe the opponents.
 
-Usage: python measure_availability.py [games per player count] [first seed]
+Usage: python measure_availability.py [games per player count] [first seed] [names...]
+Naming parameters (e.g. run_end_rate) measures and replaces only those, keeping
+the others in availability_params.json.
 """
 import json
 import sys
@@ -46,6 +50,8 @@ def play(task):
     turn_starts = []   # (round, circuit, player) for every pickup decision
     takes = defaultdict(lambda: [0, 0])    # round -> [took, could take]
     may_is = defaultdict(lambda: [0, 0])   # round -> [called, offered]
+    run_ends = defaultdict(lambda: [0, 0])  # round -> [ends extended, open ends]
+    ends_at_start = None  # (round, [(run, low, high)]) at the start of the last turn
     while (decision := engine.decider()) is not None:
         state_id, i = decision
         view = PlayerView(ctx, i)
@@ -53,6 +59,15 @@ def play(task):
         action = agents[i].select_action(state_id, view, legal)
         r = ctx.current_round_idx
         if state_id == 'pickup_decision':
+            if ends_at_start is not None and ends_at_start[0] == r:
+                for run, low, high in ends_at_start[1]:
+                    if low > 0:
+                        run_ends[r][0] += run.low < low
+                        run_ends[r][1] += 1
+                    if high < 13:
+                        run_ends[r][0] += run.high > high
+                        run_ends[r][1] += 1
+            ends_at_start = (r, [(run, run.low, run.high) for run in ctx.runs_on_table])
             turn_starts.append((r, ctx.current_circuit, i))
             if i != 0 and PickDiscard() in legal:
                 takes[r][0] += action == PickDiscard()
@@ -67,7 +82,7 @@ def play(task):
     for n, (r, circuit, player) in enumerate(turn_starts):
         k = sum(1 for r2, _, p2 in turn_starts[n + 1:] if r2 == r and p2 == player)
         counts.append((r, min(circuit, MAX_CIRCUIT), min(k, MAX_TURNS)))
-    return num_players, counts, dict(takes), dict(may_is)
+    return num_players, counts, dict(takes), dict(may_is), dict(run_ends)
 
 
 def build_table(counts):
@@ -105,21 +120,26 @@ def rates(results):
 if __name__ == '__main__':
     games = int(sys.argv[1]) if len(sys.argv) > 1 else 400
     first = int(sys.argv[2]) if len(sys.argv) > 2 else 70000
+    only = set(sys.argv[3:])
     tasks = [(n, first + g) for n in (3, 4) for g in range(games)]
     with Pool() as pool:
         results = pool.map(play, tasks)
 
-    params = {'turns_left': {}, 'take_rate': {}, 'may_i_rate': {}}
+    params = {'turns_left': {}, 'take_rate': {}, 'may_i_rate': {}, 'run_end_rate': {}}
     for n in (3, 4):
         mine = [res for res in results if res[0] == n]
-        params['turns_left'][n] = build_table([c for _, counts, _, _ in mine for c in counts])
-        params['take_rate'][n] = rates([t for _, _, t, _ in mine])
-        params['may_i_rate'][n] = rates([m for _, _, _, m in mine])
+        params['turns_left'][n] = build_table([c for _, counts, *_ in mine for c in counts])
+        params['take_rate'][n] = rates([res[2] for res in mine])
+        params['may_i_rate'][n] = rates([res[3] for res in mine])
+        params['run_end_rate'][n] = rates([res[4] for res in mine])
+    if only:
+        with open(OUTPUT) as f:
+            saved = json.load(f)
+        saved.update({name: params[name] for name in only})
+        params = saved
     with open(OUTPUT, 'w') as f:
         json.dump(params, f)
-    for n in (3, 4):
-        print(f'{n} players: take rate', {r: round(v, 3) for r, v in params['take_rate'][n].items()})
-        print(f'{n} players: May-I rate', {r: round(v, 3) for r, v in params['may_i_rate'][n].items()})
-        first_turn = params['turns_left'][n]
-        print(f'{n} players: expected turns left at circuit 0 by round',
-              [round(sum(k * p for k, p in enumerate(first_turn[r][0])), 1) for r in range(7)])
+    for name in ('take_rate', 'may_i_rate', 'run_end_rate'):
+        for n in (3, 4):
+            values = params[name][n] if n in params[name] else params[name][str(n)]
+            print(f'{n} players: {name}', {r: round(v, 3) for r, v in values.items()})

@@ -36,25 +36,53 @@ Before looking at its own cards, the agent knows only that each player received 
 * **Own hand:** each card held is fixed at 0, 1 or 2, and the uncertainty about it in the other layers is removed.
 * **Top discard, discards, table melds:** fixed as they are seen.
 
-The other layers are then rebalanced (Section 2.4).
+The other layers are then rebalanced (see *Rebalancing* below).
 
 ### An opponent picks up the discard (or calls May-I)
 1. The card itself moves to their layer (certain).
-2. **The inference:** the pickup suggests they hold related cards. With an objective of two sets, picking up a 6♠ makes it likely they already hold a 6. A **likelihood matrix for the round's objective** (52 × 52: $P(\text{other card in hand} \mid \text{player picked up this card})$) raises the belief in related cards in their layer.
+2. **The inference:** the pickup suggests they hold related cards. With an objective of two sets, picking up a 6♠ makes it likely they already hold a 6. A **likelihood matrix** for the kind of objective (52 × 52: $P(\text{other card in hand} \mid \text{player picked up this card})$, see *Likelihood matrices* below) raises the belief in related cards in their layer.
 3. For a May-I, the blind penalty card moves one card's worth of belief from the stock layer to theirs.
 
 ### An opponent discards
 The card leaves their layer (certain). The same likelihood used the other way lowers the belief in related cards: an opponent rarely discards a card that fits what they are building.
 
+### Likelihood matrices (agreed)
+**One set per kind of objective** (owner's design):
+
+| Kind | Rounds |
+| :--- | :--- |
+| Sets only | 1 (2 sets), 4 (3 sets) |
+| Runs only | 3 (2 runs), 7 (3 runs) |
+| Sets and runs | 2, 5, 6 |
+
+Each kind has a matrix for a pickup or May-I, and one for a discard (the inverse: it lowers related cards rather than raising them). Within a kind, the number of melds needed may need one extra parameter: a player chasing three sets keeps pairs longer than one chasing two.
+
+**Built from a few parameters.** Every pair of cards $c$, $c'$ is related in only a few ways, which repeat across the 52 × 52 cells:
+
+| How $c'$ relates to the card $c$ picked up (or discarded) | Parameter |
+| :--- | :--- |
+| Same rank | set link |
+| Same suit, 1 rank apart (the Ace is next to both the 2 and the King) | run link, distance 1 |
+| Same suit, 2 apart | run link, distance 2 |
+| Same suit, 3 apart | run link, distance 3 |
+| Anything else | baseline |
+
+So each matrix has about 5 parameters rather than 2,704 cells.
+
+**Penalty value: picking up to shed points.** Another explanation for picking up a low card (2–7, 5 points) is swapping out a costlier card, not building a meld. Each pickup is therefore a mixture of the two explanations:
+$$P(c' \mid \text{picked up } c) = \big(1 - s(c)\big)\,\text{related}(c, c') + s(c)\,\text{baseline}$$
+$s(c)$ is the chance the pickup was a points swap: higher for 2–7, low for 8–King, near zero for an Ace (15 points). Discards mirror it: dumping a King or an Ace may just shed points and says less about a player's melds than dumping a 3, which they would normally keep unless it was useless to them. That adds 2–3 parameters per kind.
+
+**Tuning, in two stages:**
+1. **The belief itself (fast).** In simulated games every opponent's real hand is known, so a parameter setting can be scored by how much probability the belief gives to the cards opponents actually hold (log-likelihood). Each candidate needs only a replay of recorded games, not new games, so an optimiser (a genetic algorithm, CMA-ES) or plain counting is cheap here. Counting what players held when they picked up or discarded each card gives the first estimate.
+2. **Play (slow), with a few parameters only.** Each evaluation needs about 800 matched deals to see a 10-point difference, so a full genetic algorithm on play (20 candidates × 20 generations) would take about 35 hours on the current machine. Only the parameters that matter most are fine-tuned this way.
+
+The `OpenHandAgent` (Section 4) shows how much play could gain from a perfect belief, and so how much better tuning can still be worth. The tuned belief also feeds the availability model directly: an opponent's expected copies of each card ($e_j$) and how likely they are to let a card go ($\kappa_j$).
+
 ### Rebalancing
 After every update, all layers are adjusted so that both conservation rules hold again.
 
 **Proposed:** iterative proportional fitting (alternately rescale each card's row to sum to 2, then each layer to its size, until both hold). It is standard, fast for this size, and converges whenever a solution exists. Known cells stay fixed.
-
-### Tuning
-The likelihood matrices are tuned later by optimisation.
-
-**Proposed starting point:** measure them directly from simulated games. Log what each player held whenever they picked up or discarded a card, per objective. That gives a data-driven first estimate, which optimisation then refines.
 
 ---
 
@@ -204,7 +232,7 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 ## 6. Lessons from the ProbabilisticAgent (proposed constraints)
 
 * **More accurate is not automatically better.** Two "more correct" maths fixes made the `ProbabilisticAgent` more cautious and cost 9–12 points per game (`probabilistic_agent_theory.md`, Section 6). Each Bayesian step should be tested by itself on matched deals, as an on/off setting, before it is kept.
-* **Opponent threat needs care.** A down opponent's remaining cards are, by construction, not currently placeable. Their belief layer should reflect this. That is better than the current approach of treating them as random unseen cards.
+* **Opponent threat needs care.** A down opponent's remaining cards are, by construction, not currently placeable; they become so only as runs on the table grow. The `ProbabilisticAgent`'s threat now models this (`probabilistic_agent_theory.md`, Section 2.5), reading each opponent's expected cards from the belief, so a sharper belief sharpens the threat too.
 * **Optimism pays against these opponents.** The best `ProbabilisticAgent` assumes rounds last about 25 circuits, more than double the real average. The BayesianAgent's hand potential may need a similar optimism setting.
 * **People rarely play defensively** (the owner's experience). They seldom decide winning is hopeless and start shedding high-value cards; the main exception is wariness of collecting Aces for a set objective that hasn't come together after several turns. This agrees with the experiments: every change that made the `ProbabilisticAgent` more defensive cost points. Two consequences:
   * **Inference:** opponents who keep building keep pointing at the same target all round, so their pickups and discards should reveal it, and the likelihoods can assume they are still chasing it.
@@ -215,9 +243,13 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 
 ## 7. Open questions
 
-1. **Likelihood matrices:**
-   * should there be one per round objective (7 matrices), or one per kind of objective (sets only, runs only, mixed)?
-   * should they also depend on the round's progress (early pickups are speculative, late ones targeted)?
+1. **Likelihood matrices:** one per kind of objective, built from parameters (Section 2, *Likelihood matrices*). Still open: should they also depend on the round's progress (early pickups are speculative, late ones targeted)?
+
+   **Proposed (Option B), to be decided by the data:** rather than a separate matrix for each stage of the round (a progress dimension), each parameter gets an early and a late value and slides between them:
+   $$\theta(t) = \theta_{early} + (\theta_{late} - \theta_{early}) \cdot \min(1,\ t / T)$$
+   $t$ is the circuits played so far; $T$ is when the round counts as late (for example, its measured average length). This doubles the parameters (about 5 → 10 per matrix) rather than tripling them, as three progress bands would, and changes smoothly. Expected shape: early, weaker links and a higher chance of a points swap ($s(c)$); late, stronger links. A per-opponent measure of progress (how many cards they have picked up this round) could replace circuits later.
+
+   **Decided by tuning stage 1:** the counts of what players held when they picked up or discarded each card can be split into early and late at no extra cost. If the link strengths barely differ, the progress term is dropped.
 2. **Opponents who are down:** their pickups are Key Cards for the table, not meld-building. Should their updates use a separate, simpler rule?
 3. **Discard pile layer:** it is known exactly. Keep it as a layer for uniformity, or treat it as part of the "known" mask?
 4. **Hand potential vs EV:** resolved (Section 4). The hand potential (the availability model) works out $p_{win}$ inside the `ProbabilisticAgent`'s EV formula, so the two agents differ only in their belief and can be compared directly.

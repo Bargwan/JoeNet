@@ -23,7 +23,8 @@ from actions import (
     Place,
     Wait,
 )
-from availability import Availability
+from availability import (Availability, down_opponent_threat, load_params, open_run_ends,
+                          poisson_at_least)
 from belief_state import BeliefState
 from cards import Card, Rank, Suit
 from melds import find_melds, remove_meld
@@ -452,8 +453,8 @@ class ProbabilisticAgent(HeuristicAgent):
     """
 
     def __init__(self, random_seed=None, risk_weight=1.0, objective_first=False,
-                 pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.02, threat_scale=1.0,
-                 survival_weight=1.0):
+                 pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.02, survival_weight=1.0,
+                 unlock_deadwood=False):
         """
         p_win (the chance of completing the objective) comes from the availability
         model (availability.py): every route a card can arrive by, how long the
@@ -462,11 +463,11 @@ class ProbabilisticAgent(HeuristicAgent):
         formula (higher = more cautious).
         undown_threat: per-turn chance that an opponent who isn't down goes down and
         out in one turn.
-        threat_scale: multiplies the chance that a down opponent goes out next turn
-        (0 = only an opponent with an empty hand is a threat).
         survival_weight: how many of the turns needed to discard the deadwood the
         agent must survive to go out (1 = every turn; 0 = completing the objective
         counts as going out, so deadwood is never at risk once it is complete).
+        unlock_deadwood: count deadwood that other players' run extensions are
+        likely to make placeable before the agent has discarded it.
         objective_first: chase the objective before weighing points (see above).
         pickup_ratio / may_i_ratio (objective_first only): take the discard, or call
         a May-I, when it multiplies the chance of completing the objective by more
@@ -479,8 +480,8 @@ class ProbabilisticAgent(HeuristicAgent):
         self.may_i_ratio = may_i_ratio
         self.undown_threat = undown_threat
         self._facts = None  # see _view_facts
-        self.threat_scale = threat_scale
         self.survival_weight = survival_weight
+        self.unlock_deadwood = unlock_deadwood
 
     # ==========================================
     # OBJECTIVE-FIRST MODE
@@ -795,7 +796,10 @@ class ProbabilisticAgent(HeuristicAgent):
         avg_unknown_card_val = np.sum(available * weights) * 100.0 / max(1.0, unknown)
 
         p_lose = self._calculate_avalanche_threat(view, player_idx, available, unknown)
-        p_out = p_win * (1.0 - p_lose) ** (self.survival_weight * deadwood_cards)
+        turns_to_shed = deadwood_cards
+        if self.unlock_deadwood:
+            turns_to_shed -= self._deadwood_unlocked(view, deadwood, deadwood_cards)
+        p_out = p_win * (1.0 - p_lose) ** (self.survival_weight * turns_to_shed)
 
         # Opponents' expected penalties: cards known to be held, plus unknown cards
         opponents_expected_penalty = 0.0
@@ -1013,11 +1017,11 @@ class ProbabilisticAgent(HeuristicAgent):
         """
         Chance (p_lose) that some opponent goes out on their next turn.
 
-        A down opponent holding h cards goes out if, after drawing, at least h of
-        their h + 1 cards can be placed (the last is discarded). Each card is taken
-        to be placeable with chance k, the share of unseen cards that are Key
-        Cards; threat_scale scales the result. An opponent who isn't down rarely
-        goes down and out in one turn: undown_threat.
+        A down opponent goes out if they can place all but one of their cards plus
+        the card they take (_unlock_threat): the cards they hold weren't placeable
+        when they last played and become so only as runs on the table grow. k is
+        the share of unseen cards that are Key Cards. An opponent who isn't down
+        rarely goes down and out in one turn: undown_threat.
         """
         outs = sum(float(available_tensor[s, r]) for s in range(4) for r in range(13)
                    if self._is_key(view, s, r))
@@ -1028,14 +1032,78 @@ class ProbabilisticAgent(HeuristicAgent):
             if i == player_idx:
                 continue
             if opp.is_down:
-                h = opp.hand_size
-                threat = 1.0 if h == 0 else min(1.0, self.threat_scale * (
-                    (h + 1) * k ** h * (1.0 - k) + k ** (h + 1)))
+                threat = self._unlock_threat(view, player_idx, i, opp.hand_size, k)
             else:
                 threat = self.undown_threat
             p_safe *= (1.0 - threat)
 
         return max(0.01, min(0.99, 1.0 - p_safe))
+
+    def _run_end_facts(self, view):
+        """The table's open run ends and the measured chance one grows in a turn."""
+        facts = self._view_facts(view)
+        if 'run_ends' not in facts:
+            rates = load_params()['run_end_rate'][view.num_players]
+            facts['run_ends'] = (open_run_ends(view.runs_on_table),
+                                 rates[view.current_round_idx])
+        return facts['run_ends']
+
+    def _unlock_threat(self, view, player_idx, opponent_idx, hand_size, key_share):
+        """
+        The chance a down opponent goes out on their next turn (availability.py,
+        down_opponent_threat). They get two looks at a placeable card: the
+        upstream discard and the stock (taken as equally likely to fit). Their held cards weren't placeable when they last
+        played; since then, and before they play again, other players' turns may
+        grow the runs on the table, each end exposing a card they might hold.
+        """
+        ends, rate = self._run_end_facts(view)
+        held = self._view_facts(view)['belief'].expected(opponent_idx)
+        n = view.num_players
+        turns_past = (player_idx - opponent_idx) % n       # since they last played
+        turns_next = (opponent_idx - player_idx - 1) % n   # before they play again
+        unlocked = 0.0
+        beyond_held = []
+        for (suit, rank), beyond in ends:
+            unlocked += turns_past * float(held[suit, rank])
+            if beyond is not None:
+                b = min(1.0, float(held[beyond]))
+                unlocked += turns_next * b
+                beyond_held.append(b)
+        chain = sum(beyond_held) / len(beyond_held) if beyond_held else 0.0
+        # Two looks at a placeable card: the upstream discard (taken if it fits),
+        # then the stock
+        two_looks = 1.0 - (1.0 - key_share) ** 2
+        return down_opponent_threat(hand_size, two_looks, rate * unlocked, chain)
+
+    def _deadwood_unlocked(self, view, deadwood, deadwood_cards):
+        """
+        Expected number of deadwood cards that other players' run extensions make
+        placeable while the agent sheds its deadwood (about one turn per card, so
+        (players - 1) x deadwood turns by others). A card g places beyond a run end,
+        not counting gap cards it holds itself, needs the end to grow g times.
+        """
+        ends, rate = self._run_end_facts(view)
+        runs = [(int(r.suit), int(r.low), int(r.high)) for r in view.runs_on_table]
+        if not runs or deadwood_cards == 0:
+            return 0.0
+        mean = rate * (view.num_players - 1) * deadwood_cards
+        expected = 0.0
+        for suit, rank, _ in faces(deadwood):
+            gaps = []
+            for run_suit, low, high in runs:
+                if run_suit != suit:
+                    continue
+                for pos in ((0, 13) if rank == 0 else (rank,)):
+                    if pos < low:
+                        between = range(pos + 1, low)
+                    elif pos > high:
+                        between = range(high + 1, pos)
+                    else:
+                        continue
+                    gaps.append(sum(1 for q in between if deadwood[suit, q] == 0))
+            if gaps:
+                expected += poisson_at_least(mean, min(gaps))
+        return expected
 
     def select_action(self, state_id, view, legal):
         """
@@ -1188,12 +1256,15 @@ class BayesianAgent(ProbabilisticAgent):
           and the stock as for 11 cards dealt without replacement from 104.
         - Own hand, the top discard and the table melds are known exactly.
         - An opponent's pickup or May-I places that card in their hand, and a
-          likelihood matrix for the round objective (52 x 52, P(other card in hand
-          | card picked up)) raises the chance of related cards in their hand.
+          likelihood matrix for the kind of objective (52 x 52, P(other card in
+          hand | card picked up), built from a few parameters, allowing for low
+          cards picked up just to shed points) raises the chance of related cards
+          in their hand.
         - An opponent's discard uses the matching likelihood the other way: cards
           related to the discard become less likely in their hand.
         - After every update, all layers are rebalanced so both sums still hold.
-        The likelihood matrices are to be tuned later by optimisation.
+        The parameters are tuned first on belief accuracy (replaying recorded
+        games), then a few on play.
 
     Decisions
         - Pickup: score every possible meld (208 sets, 44 runs) by how likely the

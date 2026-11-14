@@ -22,7 +22,7 @@ This document describes the **current** formulas and, where they changed, the **
 | $T$ | The penalty value of the whole hand. |
 | $Opp$ | The opponents' expected penalties. |
 | $w$ | `risk_weight` (default 1). |
-| $\theta$ | `threat_scale` (default 1). |
+| $\varepsilon$ | Chance an open run end grows in one player's turn (measured, Section 2.5). |
 | $\sigma$ | `survival_weight` (default 1). |
 
 ### Cards opponents are known to hold (`_known_held`)
@@ -68,29 +68,37 @@ A May-I is evaluated with one extra turn: its blind stock card is one more chanc
 * **Melds:** one planned seed per requirement, chosen greedily, $p_{win} = \prod P_{seed} \times 0.01^{\text{melds with no seed}}$.
 * **Its problem:** far too pessimistic (Section 6). Its best horizon, 25 circuits, was more than double the real average round (10.9 with 4 players): an optimism dial standing in for the discard routes and the flexibility of melds. A rescaling couldn't fix the shape of the error.
 
-### 2.5 Opponent threat (`_calculate_avalanche_threat`)
-Let $k$ be the share of unseen cards that are Key Cards (could be placed on the table now).
-
-**Current.** An opponent who is down with $h$ cards goes out next turn if, after drawing, at least $h$ of their $h+1$ cards can be placed (the last one is discarded). Treating each card as placeable with chance $k$:
-$$t = \min\!\Big(1,\ \theta\,\big[(h+1)\,k^h(1-k) + k^{h+1}\big]\Big) \qquad (t = 1 \text{ if } h = 0)$$
-
-**Previous (L5):**
-$$t = k \cdot \left(\frac{h}{U}\right)^{h-1}$$
-"The drawn card is a Key Card, and the cards already held are all Key Cards with chance $h/U$ each". The second factor has no clear meaning; in practice it makes a down opponent with 2 or more cards almost harmless.
-
-An opponent who isn't down: $t = $ `undown_threat` (0.02) in both versions.
+### 2.5 Opponent threat (`_calculate_avalanche_threat`, `_unlock_threat`)
+$p_{lose}$ is the chance some opponent goes out on their next turn:
 $$p_{lose} = 1 - \prod_{\text{opponents}} (1 - t), \quad \text{clipped to } [0.01, 0.99]$$
+An opponent who isn't down: $t = $ `undown_threat` (0.02).
 
-**How different are they?** With $k = 0.3$ and roughly 80 unseen cards:
+**A down opponent** holding $h$ cards goes out if they can place $h$ of their $h + 1$ cards (their hand plus the card they take) and discard the last. The cards they hold weren't placeable when they last played (they would have placed them), so they become placeable only as the table changes. On a table of sets only, that can't happen; on runs, each extension exposes the next card along (the "avalanche").
 
-| Opponent's cards $h$ | Previous $t$ | Current $t$ ($\theta = 1$) |
-| :--- | :--- | :--- |
-| 1 | 0.30 | 0.51 |
-| 2 | 0.0075 | 0.22 |
-| 3 | 0.0004 | 0.08 |
-| 4 | ≈ 0 | 0.03 |
+* **Their take:** two looks at a placeable card, the upstream discard and then the stock, each placeable with chance $k$ (the share of unseen cards that are Key Cards): $k_2 = 1 - (1 - k)^2$.
+* **Unlocked held cards:** an open run end grows in a player's turn with measured chance $\varepsilon$ (`run_end_rate`, 2–4% by round). For each open end, $c_e$ is the card that fits it now and $c_e^{+}$ the one after. Turns since the opponent last played ($T_{past}$) may have exposed $c_e$; turns before they play again ($T_{next}$) may expose $c_e^{+}$. Both counts come from the seating, so no history is needed. With $e_j(c)$ the belief's expected copies of $c$ in their hand, the number of held cards unlocked, $X$, is Poisson with mean
+$$\lambda_j = \varepsilon \sum_e \Big(T_{past}\, e_j(c_e) + T_{next}\, e_j(c_e^{+})\Big)$$
+* **Chain:** each run card they place opens the next, which they hold with chance $\rho_j$ (the average $e_j(c_e^{+})$); a chain of $m$ more cards has chance $\rho_j^m$ ($C$ below).
 
-**Constraint (why the current formula over-rates the threat):** it treats the cards an opponent still holds as random unseen cards, each placeable with chance $k$. But a down opponent has already placed every card they could, so the cards they hold are, by construction, *not* Key Cards right now. They become placeable only when the table changes (a new meld or an extended run). The true threat lies between the two formulas: the drawn card is placeable with chance $k$, but each held card is placeable with a much smaller chance. $\theta$ is a crude stand-in for this. A cleaner model would give held cards their own, lower chance (e.g. the share of unseen cards that *became* Key Cards since the opponent's last turn).
+$$t_j = k_2 \cdot P(X + C \ge h - 1) \;+\; (1 - k_2) \cdot P(X + C \ge h)$$
+(with no chain unless something is placed). With one card, $t = 1 - (1 - k_2)\,e^{-\lambda_j}$; with only sets on the table, $t = k_2$ for one card and 0 for more.
+
+**Calibration** (400 games, seeds 60000–60399; 22,475 predictions of down opponents going out on their next turn):
+
+| Opponent's cards $h$ | Actual | Previous ($\theta = 1$) | Current |
+| :--- | :--- | :--- | :--- |
+| 1 | 41.2% | 40.4% | 41.0% |
+| 2 | 4.5% | 15.4% | 1.7% |
+| 3 | 1.4% | 5.9% | 0.2% |
+| 4 | 0.5% | 2.1% | 0.1% |
+
+Brier: current 0.048, previous 0.055, no threat at all ($\theta = 0$) 0.079.
+
+**Previous ($\theta$):** each held card was treated as placeable with chance $k$ too, $t = \min(1, \theta[(h+1)k^h(1-k) + k^{h+1}])$, so the threat from 2 or more cards was far too high; `threat_scale` ($\theta$) only rescaled it. Before that (L5): $t = k \cdot (h/U)^{h-1}$, which made 2 or more cards almost harmless.
+
+**Constraints:**
+* The avalanche from 2 or more cards is still understated (1.7% predicted, 4.5% actual at 2 cards). The likeliest missing route: new melds laid when another player goes down, which can unlock held cards on sets as well as runs.
+* Both looks are treated as equally likely to fit. When the agent is the opponent's upstream player, the discard is the agent's own choice: the defensive discard (`bayesian_agent_theory.md`, stage 5).
 
 ### 2.6 Going out
 After completing the objective, every deadwood card needs one more turn to be discarded, and the agent must survive each of those turns:
@@ -100,7 +108,9 @@ $$p_{out} = p_{win} \times (1 - p_{lose})^{\sigma D}$$
 
 **$\sigma = 0$ is not the previous version.** It sets $p_{out} = p_{win}$, which also removes the deadwood from $\text{Penalty}_{later}$ in Section 3. The agent then stops caring about deadwood once the objective looks complete, which plays badly (Section 6).
 
-**Constraint:** $(1 - p_{lose})^{D}$ assumes deadwood can only leave by one discard per turn and that $p_{lose}$ stays fixed. In practice deadwood often becomes placeable as the table grows, and $p_{lose}$ changes every turn. It also uses the threat from 2.5, so any over-estimate there is compounded here.
+**Constraint:** $(1 - p_{lose})^{D}$ assumes deadwood can only leave by one discard per turn and that $p_{lose}$ stays fixed. In practice deadwood can become placeable as the table grows (cards placeable one after another are already left out of $D$), and $p_{lose}$ changes every turn. It also uses the threat from 2.5, so any error there is compounded here.
+
+**Under test: `unlock_deadwood`.** Deadwood that other players' run extensions make placeable needs no discard turn. A deadwood card $g$ places beyond a run end (not counting gap cards the agent holds) needs the end to grow $g$ times; during the roughly $(N-1)\,D$ turns others take while the agent sheds its deadwood, that has chance $P_g = P(\text{Poisson}(\varepsilon (N-1) D) \ge g)$. Then $D_{eff} = D - \sum P_g$ replaces $D$ in $p_{out}$.
 
 ---
 
@@ -162,7 +172,7 @@ Once it holds the objective (or is down) it uses the EV logic above.
 | :--- | :--- | :--- |
 | `risk_weight` | 1.0 | Caution: weight on the agent's own penalty. |
 | `undown_threat` | 0.02 | Per-turn threat from an opponent who isn't down. |
-| `threat_scale` ($\theta$) | 1.0 | Multiplies the threat from a down opponent (0 = only an empty hand is a threat). |
+| `unlock_deadwood` | off | Count deadwood that others' run extensions are likely to unlock (Section 2.6, under test). |
 | `survival_weight` ($\sigma$) | 1.0 | Share of the deadwood turns the agent must survive to go out (0 = completing the objective counts as going out). |
 | `objective_first`, `pickup_ratio`, `may_i_ratio` | off, 1.1, 1.5 | Objective-first mode. |
 
@@ -193,6 +203,16 @@ In every band from 20% to 80% the actual rate is within 5 points of the predicti
 | **Availability model** | **37.5%** | **−53.2 ± 11.7** | **−43.6 ± 11.0** |
 
 Nothing was tuned for this: the threat and survival settings are still at their defaults, which were chosen with the horizon model.
+
+### The unlock threat (800 games, seeds 52000–52799)
+
+| Seat 0 | Game win | vs HeuristicAgent | vs $\theta = 1$ |
+| :--- | :--- | :--- | :--- |
+| Availability model, $\theta = 1$ | 35.4% | −51.8 ± 11.7 | 0 |
+| $\theta = 0$ (no threat from down opponents) | 37.1% | −61.1 ± 11.4 | −9.3 ± 9.1 |
+| **Unlock threat** | **37.8%** | **−62.6 ± 11.5** | **−10.8 ± 8.7** |
+
+The unlock threat is now the only threat from down opponents; `threat_scale` is gone. It plays about as well as ignoring down opponents altogether, but is well calibrated rather than blind (Section 2.5).
 
 ### Earlier results (horizon model)
 The results below were all with the horizon model, so they describe settings tuned around its errors and need re-running with the availability model.
@@ -226,7 +246,7 @@ The results below were all with the horizon model, so they describe settings tun
 | $\theta = 0$ | −11.7 | −36.7 | **−41.3** |
 | $\theta = 0.25$ | −4.4 | −12.7 | −11.8 |
 | $\theta = 0.5$ | 0.0 | −15.3 | −16.2 |
-| $\theta = 1$ (current) | +2.9 | −17.8 | −17.9 |
+| $\theta = 1$ (then the default) | +2.9 | −17.8 | −17.9 |
 
 * **Best: $\theta = 0$, $\sigma = 1$.** That is 23.4 ± 5.8 points per game better than the current agent, and level with the previous maths. In other words, ignore the threat from down opponents (until one has an empty hand), but keep the honest going-out reward.
 * **$\sigma = 0$ is bad at every threat level**, for the reason given in 2.6.

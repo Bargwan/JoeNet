@@ -10,7 +10,7 @@ Examples (4 players, 200 games per setting):
     # sweep the risk weight
     uv run python tune_probabilistic.py --risk 0.5 1 1.5
     # tune how cautious the expected-value formula is
-    uv run python tune_probabilistic.py --threat-scale 0 0.5 1 --survival-weight 0 0.5 1
+    uv run python tune_probabilistic.py --survival-weight 0 0.5 1 --undown-threat 0.01 0.02 0.05
     # compare the expected-value mode with objective-first mode
     uv run python tune_probabilistic.py --focus ev objective --pickup-ratio 1.05 1.2 \
         --may-i-ratio 1.2 2
@@ -33,16 +33,16 @@ from tqdm import tqdm
 from agents import HeuristicAgent, ProbabilisticAgent
 from evaluate_arena import TournamentConfig, _worker_simulate_single_game
 
-DEFAULTS = {'risk': 1.0, 'pickup_ratio': 1.1, 'may_i_ratio': 1.5, 'threat_scale': 1.0, 'survival_weight': 1.0}
+DEFAULTS = {'risk': 1.0, 'pickup_ratio': 1.1, 'may_i_ratio': 1.5, 'undown_threat': 0.02, 'survival_weight': 1.0}
 CONTROL = 'Heuristic (control)'
 
 
 def _settings(players, args):
     """Every combination of the requested values, as (label, ProbabilisticAgent kwargs)."""
     risks = args.risk or [DEFAULTS['risk']]
-    threats = args.threat_scale or [DEFAULTS['threat_scale']]
+    threats = args.undown_threat or [DEFAULTS['undown_threat']]
     survivals = args.survival_weight or [DEFAULTS['survival_weight']]
-    tag_maths = bool(args.threat_scale or args.survival_weight)
+    tag_maths = bool(args.undown_threat or args.survival_weight)
     settings = {}
     for focus in args.focus:
         if focus == 'ev':
@@ -52,10 +52,10 @@ def _settings(players, args):
                                        args.may_i_ratio or [DEFAULTS['may_i_ratio']])
         for risk, threat, survival, (pickup, may_i) in itertools.product(
                 risks, threats, survivals, list(ratios)):
-            kwargs = {'risk_weight': risk, 'threat_scale': threat, 'survival_weight': survival}
+            kwargs = {'risk_weight': risk, 'undown_threat': threat, 'survival_weight': survival}
             label = f"{focus} risk={risk:g}"
             if tag_maths:
-                label += f" threat={threat:g} survival={survival:g}"
+                label += f" undown={threat:g} survival={survival:g}"
             if focus == 'objective':
                 kwargs.update(objective_first=True, pickup_ratio=pickup, may_i_ratio=may_i)
                 label += f" pickup={pickup:g} may_i={may_i:g}"
@@ -88,7 +88,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1000,
                         help='First game seed; games use seed, seed+1, ...')
     parser.add_argument('--risk', type=float, nargs='+', help='risk_weight values.')
-    parser.add_argument('--threat-scale', type=float, nargs='+', help='threat_scale values.')
+    parser.add_argument('--undown-threat', type=float, nargs='+', help='undown_threat values.')
     parser.add_argument('--survival-weight', type=float, nargs='+',
                         help='survival_weight values.')
     parser.add_argument('--focus', nargs='+', choices=['ev', 'objective'], default=['ev'],

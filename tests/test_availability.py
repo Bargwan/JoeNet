@@ -71,3 +71,47 @@ def test_a_card_added_in_a_look_ahead_is_no_longer_drawable():
     hand[Suit.HEARTS, Rank.NINE] += 1
     model = Availability(view, BeliefState(view), hand, np.ones((4, 13)))
     assert model.copies[Suit.HEARTS, Rank.NINE] == 1
+
+
+# --- Run ends and the down opponent's threat ---
+
+def test_open_run_ends_list_the_next_card_and_the_one_after():
+    from availability import open_run_ends
+    from game_context import TableRun
+    ends = open_run_ends([TableRun(Suit.SPADES, Rank.FIVE, Rank.EIGHT)])
+    assert ((Suit.SPADES, Rank.FOUR), (Suit.SPADES, Rank.THREE)) in ends
+    assert ((Suit.SPADES, Rank.NINE), (Suit.SPADES, Rank.TEN)) in ends
+
+
+def test_a_run_from_the_low_ace_has_only_a_high_end():
+    from availability import open_run_ends
+    from game_context import TableRun
+    ends = open_run_ends([TableRun(Suit.HEARTS, 0, 3)])  # A-2-3-4
+    assert ends == [((Suit.HEARTS, Rank.FIVE), (Suit.HEARTS, Rank.SIX))]
+
+
+def test_poisson_at_least():
+    from availability import poisson_at_least
+    assert poisson_at_least(1.3, 0) == 1
+    assert poisson_at_least(1.3, 1) == pytest.approx(1 - np.exp(-1.3))
+    assert poisson_at_least(0.0, 1) == 0
+
+
+def test_one_card_left_goes_out_if_the_draw_or_the_held_card_can_be_placed():
+    from availability import down_opponent_threat
+    k, mean = 0.3, 0.4
+    expected = 1 - (1 - k) * np.exp(-mean)
+    assert down_opponent_threat(1, k, mean, chain=0.0) == pytest.approx(expected)
+
+
+def test_with_only_sets_on_the_table_two_cards_never_go_in_one_turn():
+    from availability import down_opponent_threat
+    assert down_opponent_threat(1, 0.3, 0.0, 0.0) == pytest.approx(0.3)
+    assert down_opponent_threat(2, 0.3, 0.0, 0.0) == 0
+
+
+def test_the_threat_falls_as_the_hand_grows_and_rises_with_unlocking():
+    from availability import down_opponent_threat
+    threats = [down_opponent_threat(h, 0.3, 0.5, 0.2) for h in range(1, 6)]
+    assert threats == sorted(threats, reverse=True)
+    assert down_opponent_threat(3, 0.3, 1.0, 0.2) > down_opponent_threat(3, 0.3, 0.2, 0.2)

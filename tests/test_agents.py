@@ -591,6 +591,29 @@ class TestProbabilisticAgentMaths(unittest.TestCase):
         self.assertLess(agent._calculate_avalanche_threat(view, 0, available, unknown),
                         one_card)
 
+    def test_runs_on_the_table_let_a_down_opponent_with_two_cards_go_out(self):
+        """With only sets on the table two cards can't both go; a run can unlock them."""
+        from agents import ProbabilisticAgent
+
+        def threat(with_run):
+            ctx = GameContext(num_players=3)
+            for p in ctx.players:
+                p.hand_list.clear()
+                p.private_hand.fill(0)
+            put_set(ctx, Rank.SEVEN, (Suit.SPADES, Suit.HEARTS, Suit.CLUBS))
+            if with_run:
+                put_run(ctx, Suit.DIAMONDS, Rank.FIVE, Rank.EIGHT)
+            ctx.players[1].is_down = True
+            ctx.players[1].receive_cards([Card(Suit.HEARTS, Rank.TWO),
+                                          Card(Suit.CLUBS, Rank.THREE)])
+            ctx.current_round_idx = 1
+            agent = ProbabilisticAgent()
+            agent._facts = None
+            return agent._unlock_threat(PlayerView(ctx, 0), 0, 1, hand_size=2, key_share=0.3)
+
+        self.assertEqual(threat(False), 0)
+        self.assertGreater(threat(True), 0)
+
     def test_going_out_is_no_likelier_than_completing_the_objective(self):
         from agents import ProbabilisticAgent
         ctx = ctx_with_hand([Card(s, Rank.SEVEN) for s in (Suit.SPADES, Suit.HEARTS,

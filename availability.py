@@ -30,7 +30,9 @@ def load_params():
         params = json.load(f)
     params['turns_left'] = {int(n): {int(r): np.array(rows) for r, rows in by_round.items()}
                             for n, by_round in params['turns_left'].items()}
-    for key in ('take_rate', 'may_i_rate'):
+    for key in ('take_rate', 'may_i_rate', 'run_end_rate'):
+        if key not in params:
+            continue
         params[key] = {int(n): {int(r): v for r, v in by_round.items()}
                        for n, by_round in params[key].items()}
     return params
@@ -238,3 +240,65 @@ class Availability:
             new[needed] += complete[needed] * got[rank]
             complete = new
         return complete[needed]
+
+
+# --- Run ends: how cards become placeable later ---
+
+def _position_rank(pos):
+    """The rank (0-12) of a run position (0-13; both 0 and 13 are the Ace)."""
+    return pos % 13
+
+
+def open_run_ends(runs):
+    """
+    For every open end of every table run: (suit, the card that fits it now, the
+    card after that or None), as (suit, rank) pairs. `runs` are TableRuns.
+    """
+    ends = []
+    for run in runs:
+        suit, low, high = int(run.suit), int(run.low), int(run.high)
+        if low >= 1:
+            beyond = (suit, _position_rank(low - 2)) if low >= 2 else None
+            ends.append(((suit, _position_rank(low - 1)), beyond))
+        if high <= 12:
+            beyond = (suit, _position_rank(high + 2)) if high <= 11 else None
+            ends.append(((suit, _position_rank(high + 1)), beyond))
+    return ends
+
+
+def poisson_at_least(mean, n):
+    """P(Poisson(mean) >= n)."""
+    if n <= 0:
+        return 1.0
+    term = np.exp(-mean)
+    below = term
+    for i in range(1, n):
+        term *= mean / i
+        below += term
+    return max(0.0, 1.0 - below)
+
+
+def down_opponent_threat(hand_size, key_share, unlocked_mean, chain):
+    """
+    The chance a down opponent holding `hand_size` cards goes out on their next
+    turn: they must place all but one of their cards plus their draw. Their draw
+    is placeable with chance `key_share`; X of their held cards (Poisson with
+    mean `unlocked_mean`) have been unlocked by run extensions since they last
+    played; and each run card placed opens the next, which they hold with chance
+    `chain`.
+    """
+    if hand_size <= 0:
+        return 1.0
+    h = hand_size
+    total = 0.0
+    p_x = np.exp(-unlocked_mean)  # P(X = 0)
+    for x in range(h + 1):
+        if x > 0:
+            p_x *= unlocked_mean / x
+        p_x_capped = p_x if x < h else poisson_at_least(unlocked_mean, h)
+        # The draw is placeable: h - 1 more cards must follow
+        drawn = chain ** max(0, h - 1 - x)
+        # It isn't: the unlocked cards (if any) must start the chain, and h must go
+        not_drawn = chain ** max(0, h - x) if x > 0 else 0.0
+        total += p_x_capped * (key_share * drawn + (1 - key_share) * not_drawn)
+    return min(1.0, total)
