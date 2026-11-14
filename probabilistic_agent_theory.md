@@ -110,7 +110,8 @@ $$p_{out} = p_{win} \times (1 - p_{lose})^{\sigma D}$$
 
 **Constraint:** $(1 - p_{lose})^{D}$ assumes deadwood can only leave by one discard per turn and that $p_{lose}$ stays fixed. In practice deadwood can become placeable as the table grows (cards placeable one after another are already left out of $D$), and $p_{lose}$ changes every turn. It also uses the threat from 2.5, so any error there is compounded here.
 
-**Under test: `unlock_deadwood`.** Deadwood that other players' run extensions make placeable needs no discard turn. A deadwood card $g$ places beyond a run end (not counting gap cards the agent holds) needs the end to grow $g$ times; during the roughly $(N-1)\,D$ turns others take while the agent sheds its deadwood, that has chance $P_g = P(\text{Poisson}(\varepsilon (N-1) D) \ge g)$. Then $D_{eff} = D - \sum P_g$ replaces $D$ in $p_{out}$.
+**Deadwood unlocked by others (`_deadwood_unlocked`).** Deadwood that other players' run extensions make placeable needs no discard turn. A deadwood card $g$ places beyond a run end (not counting gap cards the agent holds) needs the end to grow $g$ times; during the roughly $(N-1)\,D$ turns others take while the agent sheds its deadwood, that has chance $P_g = P(\text{Poisson}(\varepsilon (N-1) D) \ge g)$. Then $D_{eff} = D - \sum P_g$ replaces $D$ in $p_{out}$:
+$$p_{out} = p_{win} \times (1 - p_{lose})^{\sigma D_{eff}}$$
 
 ---
 
@@ -172,7 +173,6 @@ Once it holds the objective (or is down) it uses the EV logic above.
 | :--- | :--- | :--- |
 | `risk_weight` | 1.0 | Caution: weight on the agent's own penalty. |
 | `undown_threat` | 0.02 | Per-turn threat from an opponent who isn't down. |
-| `unlock_deadwood` | off | Count deadwood that others' run extensions are likely to unlock (Section 2.6, under test). |
 | `survival_weight` ($\sigma$) | 1.0 | Share of the deadwood turns the agent must survive to go out (0 = completing the objective counts as going out). |
 | `objective_first`, `pickup_ratio`, `may_i_ratio` | off, 1.1, 1.5 | Objective-first mode. |
 
@@ -213,6 +213,8 @@ Nothing was tuned for this: the threat and survival settings are still at their 
 | **Unlock threat** | **37.8%** | **−62.6 ± 11.5** | **−10.8 ± 8.7** |
 
 The unlock threat is now the only threat from down opponents; `threat_scale` is gone. It plays about as well as ignoring down opponents altogether, but is well calibrated rather than blind (Section 2.5).
+
+**Deadwood unlocked by others** (Section 2.6; same deals): 2.7 ± 8.9 points per game better than without it (game win 38.4%), within noise. Run ends grow in only 2–4% of turns, so the cards it counts are rare. Kept for consistency with the threat, which uses the same rate.
 
 ### Earlier results (horizon model)
 The results below were all with the horizon model, so they describe settings tuned around its errors and need re-running with the availability model.

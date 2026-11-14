@@ -453,8 +453,7 @@ class ProbabilisticAgent(HeuristicAgent):
     """
 
     def __init__(self, random_seed=None, risk_weight=1.0, objective_first=False,
-                 pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.02, survival_weight=1.0,
-                 unlock_deadwood=False):
+                 pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.02, survival_weight=1.0):
         """
         p_win (the chance of completing the objective) comes from the availability
         model (availability.py): every route a card can arrive by, how long the
@@ -466,8 +465,6 @@ class ProbabilisticAgent(HeuristicAgent):
         survival_weight: how many of the turns needed to discard the deadwood the
         agent must survive to go out (1 = every turn; 0 = completing the objective
         counts as going out, so deadwood is never at risk once it is complete).
-        unlock_deadwood: count deadwood that other players' run extensions are
-        likely to make placeable before the agent has discarded it.
         objective_first: chase the objective before weighing points (see above).
         pickup_ratio / may_i_ratio (objective_first only): take the discard, or call
         a May-I, when it multiplies the chance of completing the objective by more
@@ -481,7 +478,6 @@ class ProbabilisticAgent(HeuristicAgent):
         self.undown_threat = undown_threat
         self._facts = None  # see _view_facts
         self.survival_weight = survival_weight
-        self.unlock_deadwood = unlock_deadwood
 
     # ==========================================
     # OBJECTIVE-FIRST MODE
@@ -796,9 +792,8 @@ class ProbabilisticAgent(HeuristicAgent):
         avg_unknown_card_val = np.sum(available * weights) * 100.0 / max(1.0, unknown)
 
         p_lose = self._calculate_avalanche_threat(view, player_idx, available, unknown)
-        turns_to_shed = deadwood_cards
-        if self.unlock_deadwood:
-            turns_to_shed -= self._deadwood_unlocked(view, deadwood, deadwood_cards)
+        # Deadwood that others' run extensions are likely to unlock needs no discard
+        turns_to_shed = deadwood_cards - self._deadwood_unlocked(view, deadwood, deadwood_cards)
         p_out = p_win * (1.0 - p_lose) ** (self.survival_weight * turns_to_shed)
 
         # Opponents' expected penalties: cards known to be held, plus unknown cards

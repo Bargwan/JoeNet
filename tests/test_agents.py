@@ -614,6 +614,24 @@ class TestProbabilisticAgentMaths(unittest.TestCase):
         self.assertEqual(threat(False), 0)
         self.assertGreater(threat(True), 0)
 
+    def test_deadwood_one_gap_from_a_run_may_be_unlocked_by_others(self):
+        """A 10 beyond a run ending at 8 needs someone to place the 9; a King of another suit can't."""
+        import numpy as np
+        from agents import ProbabilisticAgent
+        from tensors import add_card
+        ctx = ctx_with_hand([Card(Suit.SPADES, Rank.TEN)], round_idx=1)
+        put_run(ctx, Suit.SPADES, Rank.FIVE, Rank.EIGHT)
+        view = PlayerView(ctx, 0)
+        agent = ProbabilisticAgent()
+        agent._facts = None
+        ten = np.zeros((4, 14), dtype=np.int8)
+        add_card(ten, Suit.SPADES, Rank.TEN)
+        king = np.zeros((4, 14), dtype=np.int8)
+        add_card(king, Suit.DIAMONDS, Rank.KING)
+        self.assertGreater(agent._deadwood_unlocked(view, ten, 1), 0)
+        self.assertLess(agent._deadwood_unlocked(view, ten, 1), 1)
+        self.assertEqual(agent._deadwood_unlocked(view, king, 1), 0)
+
     def test_going_out_is_no_likelier_than_completing_the_objective(self):
         from agents import ProbabilisticAgent
         ctx = ctx_with_hand([Card(s, Rank.SEVEN) for s in (Suit.SPADES, Suit.HEARTS,
