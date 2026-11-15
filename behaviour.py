@@ -85,8 +85,10 @@ def discard_utility(hand, kind, config, params=None):
     """
     params = params or load_params()['discard'][kind]
     links = link_counts(hand)
-    links[0] = links[0] - 1.0            # the card itself isn't a link to itself
-    links[0] = np.maximum(links[0], 0.0)
+    # A card held isn't a link to itself; a card not held (one they might draw) is
+    # linked to every copy of its rank they hold
+    held = np.asarray(hand, dtype=float)[:, :13] > 0
+    links[0] = np.where(held, np.maximum(links[0] - 1.0, 0.0), links[0])
     w = np.array([params[f] for f in FEATURES])
     return -np.tensordot(w, links, axes=1) + params['gamma'] * penalty_log(config)[None, :]
 

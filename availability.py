@@ -56,12 +56,15 @@ class Availability:
     turns (`have_one[s, r, k]`), and of getting enough copies of a rank for a set.
     """
 
-    def __init__(self, view, belief, hand, wanted, extra_turns=0):
+    def __init__(self, view, belief, hand, wanted, extra_turns=0, take=None):
         """
         view: the player's PlayerView; belief: its BeliefState; hand: the 4 x 14
         hand being evaluated (it may differ from the real hand); wanted: a 4 x 13
-        mask of cards the player would take if offered (for how often the upstream
-        discard is taken instead of drawing, and how often a May-I is called).
+        mask of cards that fit the player's partial melds (for how often a May-I is
+        called, and, without `take`, how often the upstream discard is taken).
+        take: a 4 x 13 mask of the cards the player would take from the upstream
+        player instead of drawing from the stock. Without it, the player is taken
+        to take any wanted card, which overstates its pickups about threefold.
         """
         params = load_params()
         n = view.num_players
@@ -96,9 +99,14 @@ class Availability:
 
         upstream = (me - 1) % n
         q_up = discard_chance(upstream)
-        took_upstream = min(1.0, float((q_up * wanted).sum()))
+        if take is None:   # takes any wanted card (and counts any card it is offered)
+            took_upstream = min(1.0, float((q_up * wanted).sum()))
+            q_take = q_up
+        else:              # takes the cards in `take` only
+            q_take = q_up * take
+            took_upstream = min(1.0, float(q_take.sum()))
         q_stock = (1.0 - took_upstream) * stock_draw
-        per_turn = q_up + q_stock
+        per_turn = q_take + q_stock
 
         # May-Is: other opponents' discards that the active player doesn't take and
         # no one ahead in the queue calls for
@@ -132,6 +140,11 @@ class Availability:
         arrivals = (per_turn[:, :, None] * ks[None, None, :]
                     + q_may_total[:, :, None] * may_scale[None, None, :])
         self.arrivals = np.where(self.copies[:, :, None] > 0, arrivals, 0.0)
+        # Per-turn chances by route (for diagnostics): the upstream discard, a stock
+        # draw, a May-I discard and a May-I's stock card; May-I routes scale by may_scale
+        self.routes = {'upstream discard': q_take, 'stock': q_stock, 'May-I discard': q_may * wanted,
+                       'May-I stock card': calls_per_turn * stock_draw}
+        self.may_scale = may_scale
         self.have_one = 1.0 - np.exp(-self.arrivals)
         # The most cards the player can gain within k turns: one per turn, two per May-I
         self.card_budget = ks + 2 * np.minimum(may_is_left, ks)

@@ -56,3 +56,12 @@ def test_a_card_that_links_is_taken_more_often():
     take = take_chance(hand, 'runs', JoeConfig(), params=TAKE)
     assert take[Suit.SPADES, Rank.SEVEN] > take[Suit.HEARTS, Rank.QUEEN]
     assert np.all((take > 0) & (take < 1))
+
+
+def test_a_card_they_might_draw_counts_their_whole_pair_as_set_links():
+    from behaviour import discard_utility
+    pair = _hand((Suit.SPADES, Rank.NINE), (Suit.HEARTS, Rank.NINE))
+    params = {'set': 1.0, 'run1': 0.0, 'run2': 0.0, 'run3': 0.0, 'gamma': 0.0}
+    u = discard_utility(pair, 'sets', JoeConfig(), params)
+    assert u[Suit.CLUBS, Rank.NINE] == pytest.approx(-2.0)    # not held: both 9s link
+    assert u[Suit.SPADES, Rank.NINE] == pytest.approx(-1.0)   # held: the other 9 links
