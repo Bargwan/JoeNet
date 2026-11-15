@@ -207,7 +207,7 @@ The `BayesianAgent` is expected to beat the `ProbabilisticAgent`, and with this 
 ### The availability model (built: stage 2)
 The formulas are in `probabilistic_agent_theory.md`, Section 2. In outline:
 * **How long the round lasts:** a table measured from games, $P(k)$, replaces the horizon. There is no optimism setting.
-* **Chances per turn,** by four routes: the upstream discard, a stock draw, other opponents' discards via May-I (if the active player declines them and no one ahead calls), and each May-I's own stock card. Each opponent's discard is weighted by $\kappa_j(c)$, how likely they are to let card $c$ go. **This is where the beliefs differ:** counting-only $\kappa = 1$ (a random unseen card); truth and inferred, from the shared behaviour model on their layers (Section 2).
+* **Chances per turn,** by four routes: the upstream discard, a stock draw, other opponents' discards via May-I (if the active player declines them and no one ahead calls), and each May-I's own stock card. Each opponent's discard is their stock draw thrown back (at the measured rate) or a card from their hand weighted by $\kappa_j(c)$, how likely they are to let card $c$ go. **This is where the beliefs differ:** counting-only $\kappa = 1$ (a random unseen card); truth and inferred, from the shared behaviour model on their layers (Section 2).
 * **Every meld counts.** The chance of completing the objective counts every run and set the cards held or arriving could make, not one planned meld per requirement:
 $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 

@@ -15,6 +15,10 @@ availability_params.json:
   offered one.
 - run_end_rate (epsilon): per round, the chance an open run end on the table is
   extended during one player's turn (by any player).
+- drawn_discard_rate: per round, [not down, down]: how often a player who drew
+  from the stock discards the card they drew. Players throw back an unwanted draw
+  far more often than any one card already in their hand (about 0.3-0.5 against
+  0.08 while not down), so a card in the stock reaches the next player this way.
 
 The games are the usual test match-up: a ProbabilisticAgent in seat 0 against
 HeuristicAgents. (The committed parameters were measured with the availability-
@@ -31,7 +35,9 @@ import sys
 from collections import defaultdict
 from multiprocessing import Pool
 
-from actions import CallMayI, PickDiscard
+import numpy as np
+
+from actions import CallMayI, PickDiscard, PickStock
 from agents import HeuristicAgent, ProbabilisticAgent
 from engine import JoeEngine
 from game_context import GameContext
@@ -57,12 +63,29 @@ def play(task):
     may_is = defaultdict(lambda: [0, 0])   # round -> [called, offered]
     run_ends = defaultdict(lambda: [0, 0])  # round -> [ends extended, open ends]
     ends_at_start = None  # (round, [(run, low, high)]) at the start of the last turn
+    # round -> [[threw back, drew] not down, [threw back, drew] down]
+    drawn = defaultdict(lambda: [[0, 0], [0, 0]])
+    hand_at_draw = {}   # player -> (round, ids of their cards) if they chose the stock
     while (decision := engine.decider()) is not None:
         state_id, i = decision
         view = PlayerView(ctx, i)
         legal = ctx.legal_actions(i, state_id)
         action = agents[i].select_action(state_id, view, legal)
         r = ctx.current_round_idx
+        # The drawn card: the one new card between choosing the stock and discarding
+        # (others may call a May-I first, so it isn't dealt at once)
+        if i != 0 and state_id == 'pickup_decision':
+            hand_at_draw[i] = ((r, {id(c) for c in ctx.players[i].hand_list})
+                               if action == PickStock() else None)
+        elif i != 0 and state_id == 'discard_phase' and hand_at_draw.get(i) \
+                and hand_at_draw[i][0] == r:
+            new = [c for c in ctx.players[i].hand_list if id(c) not in hand_at_draw[i][1]]
+            if len(new) == 1:
+                cell = drawn[r][int(ctx.players[i].is_down)]
+                cell[0] += (int(action.suit), int(action.rank) % 13) == \
+                           (int(new[0].suit), int(new[0].rank) % 13)
+                cell[1] += 1
+            hand_at_draw[i] = None
         if state_id == 'pickup_decision':
             if ends_at_start is not None and ends_at_start[0] == r:
                 for run, low, high in ends_at_start[1]:
@@ -92,7 +115,7 @@ def play(task):
         k = sum(1 for r2, _, p2 in turn_starts[n + 1:] if r2 == r and p2 == player)
         censored = enders.get(r) == player
         counts.append((r, min(circuit, MAX_CIRCUIT), min(k, MAX_TURNS), censored))
-    return num_players, counts, dict(takes), dict(may_is), dict(run_ends)
+    return num_players, counts, dict(takes), dict(may_is), dict(run_ends), dict(drawn)
 
 
 def kaplan_meier(observations):
@@ -159,13 +182,17 @@ if __name__ == '__main__':
     with Pool() as pool:
         results = pool.map(play, tasks)
 
-    params = {'turns_left': {}, 'take_rate': {}, 'may_i_rate': {}, 'run_end_rate': {}}
+    params = {'turns_left': {}, 'take_rate': {}, 'may_i_rate': {}, 'run_end_rate': {},
+              'drawn_discard_rate': {}}
     for n in (3, 4):
         mine = [res for res in results if res[0] == n]
         params['turns_left'][n] = build_table([c for _, counts, *_ in mine for c in counts])
         params['take_rate'][n] = rates([res[2] for res in mine])
         params['may_i_rate'][n] = rates([res[3] for res in mine])
         params['run_end_rate'][n] = rates([res[4] for res in mine])
+        params['drawn_discard_rate'][n] = {
+            r: [rates([{r: res[5][r][down]} for res in mine if r in res[5]])[r]
+                for down in (0, 1)] for r in range(7)}
     if only:
         with open(OUTPUT) as f:
             saved = json.load(f)
@@ -173,7 +200,7 @@ if __name__ == '__main__':
         params = saved
     with open(OUTPUT, 'w') as f:
         json.dump(params, f)
-    for name in ('take_rate', 'may_i_rate', 'run_end_rate'):
+    for name in ('take_rate', 'may_i_rate', 'run_end_rate', 'drawn_discard_rate'):
         for n in (3, 4):
             values = params[name][n] if n in params[name] else params[name][str(n)]
-            print(f'{n} players: {name}', {r: round(v, 3) for r, v in values.items()})
+            print(f'{n} players: {name}', {r: (np.round(v, 3).tolist()) for r, v in values.items()})

@@ -3,7 +3,8 @@ The availability model (bayesian_agent_theory.md, Section 4): the chance of
 completing the round objective, worked out from where each needed card is and
 the routes by which it can reach the player.
 
-Routes, per turn: the upstream player's discard (the player sees it first), a
+Routes, per turn: the upstream player's discard (the player sees it first, and it
+is often the card they just drew from the stock), a
 stock draw (when the discard isn't wanted), other opponents' discards via May-I
 (if no one takes or calls for them first), and the May-I's own stock card. How
 many turns are left comes from a table measured from games
@@ -33,7 +34,7 @@ def load_params():
         params = json.load(f)
     params['turns_left'] = {int(n): {int(r): np.array(rows) for r, rows in by_round.items()}
                             for n, by_round in params['turns_left'].items()}
-    for key in ('take_rate', 'may_i_rate', 'run_end_rate'):
+    for key in ('take_rate', 'may_i_rate', 'run_end_rate', 'drawn_discard_rate'):
         if key not in params:
             continue
         params[key] = {int(n): {int(r): v for r, v in by_round.items()}
@@ -86,17 +87,30 @@ class Availability:
 
         # Where those copies are: each opponent's unknown cards and the stock
         where = belief.locate(unseen)
-        stock_size = max(1, belief.hidden_slots[belief.stock])
         in_stock = where[belief.stock]
         stock_draw = in_stock / in_stock.sum() if in_stock.sum() > 0 else in_stock
 
-        def discard_chance(j):
-            """The chance opponent j's discard is each card (their hand plus their draw)."""
-            weights = where[j] + in_stock / stock_size
-            weights = weights * belief.let_go(j)
-            total = weights.sum()
-            return weights / total if total > 0 else weights
+        thrown_back = params['drawn_discard_rate'][n][round_idx]
 
+        def discard_chance(j):
+            """
+            The chance opponent j's discard is each card. On a turn they draw from
+            the stock (when they don't take the top discard), they throw back the
+            card they drew at the measured rate; otherwise they let go of a card
+            from their hand. (With the counting belief both are in proportion to
+            the unseen cards, so the split changes nothing.)
+            """
+            hand_part = where[j] * belief.let_go(j)
+            hand_total = hand_part.sum()
+            if hand_total <= 0:
+                return stock_draw
+            if in_stock.sum() <= 0:     # nothing unseen left to draw
+                return hand_part / hand_total
+            drew = 1.0 - alpha
+            back = drew * thrown_back[int(players[j].is_down)]
+            return back * stock_draw + (1.0 - back) * hand_part / hand_total
+
+        players = view.players
         upstream = (me - 1) % n
         q_up = discard_chance(upstream)
         if take is None:   # takes any wanted card (and counts any card it is offered)
@@ -110,7 +124,6 @@ class Availability:
 
         # May-Is: other opponents' discards that the active player doesn't take and
         # no one ahead in the queue calls for
-        players = view.players
         may_is_left = 0
         q_may = np.zeros((4, 13))
         if not view.me.is_down:
