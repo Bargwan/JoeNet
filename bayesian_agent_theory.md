@@ -194,7 +194,7 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 * **Play:** 43.6 ± 11.0 points per game better than the horizon model at its best setting, and a game win of 37.5% (control 25.5%), with no settings tuned.
 * **Speed:** about 4 times slower (6.2 s per game against 1.6 s, one process).
 
-**Parameters,** measured from games (`measure_availability.py`, saved in `availability_params.json`): the turns-left table, by players, round and circuit; how often an active player takes the top discard ($\alpha$: 18–37% by round); and how often an eligible player calls May-I ($\beta$: 6–37%, highest in the sets rounds). They were measured with the horizon-based agent in seat 0 and could be measured again now.
+**Parameters,** measured from games (`measure_availability.py`, saved in `availability_params.json`): the turns-left table, by players, round and circuit; how often an active player takes the top discard ($\alpha$: 18–37% by round); and how often an eligible player calls May-I ($\beta$: 6–37%, highest in the sets rounds). They were first measured with the horizon-based agent in seat 0, then re-measured with the availability-model agent (rounds 5–12% shorter, take rates 1–3 points higher); a second pass with the agent using the new values changed nothing beyond noise. Re-measure whenever seat 0's agent changes materially.
 
 **Known simplifications:**
 * the chances per turn are treated as fixed for the rest of the round;

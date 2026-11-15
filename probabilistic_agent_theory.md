@@ -238,6 +238,13 @@ One setting at a time, against the defaults then (risk 1, $\sigma = 1$, `undown_
 * **`undown_threat` is the setting that matters**, and the old result reversed: with the horizon model ignoring the threat was best; with the availability model's sharper $p_{win}$, the agent needs a real sense that undown opponents can go down and out, or it holds deadwood too long. 0.065 is the middle of the best range; 0.05–0.08 are within noise of each other.
 * The HeuristicAgent control won 23.4% (an even share is 25%); the agent wins almost half its games.
 
+### Re-measured availability parameters
+The parameters had been measured with the horizon-model agent. Re-measured with the current agent (400 games each at 3 and 4 players, seeds 70000 on, the same deals): rounds are 5–12% shorter (4 players, turns left at the start of a round: 13.1 → 12.2 in round 1, 13.9 → 12.3 in round 6), and the HeuristicAgents take the discard 1–3 points more often; May-I and run-end rates are unchanged. A second pass, with the agent using the new values, moved nothing beyond noise (turns left within 0.3, rates within 0.01), so the table has settled.
+
+**Play** (800 matched games, seeds 14000–14799): the new table against the old, +8.2 ± 9.3 (within noise; game win 46.4% vs 50.5%). Since `undown_threat` was tuned with the old table, it was re-checked with the new one (400 games, seeds 15000–15399): 0.065 is still best (0.04 / 0.05 / 0.08: +4.4 / +7.0 / +6.9, all ± 14; 0.065 at −80.3 ± 15.5 vs the HeuristicAgent, game win 53.2%). The new table is kept, as it describes the agent that uses it.
+
+The shorter rounds don't test the theory that smarter players shorten rounds by getting out of each other's way: only seat 0 changed, and it simply goes out sooner. That needs smart agents in every seat.
+
 ### Greedy plan check
 Is the greedy plan good enough? For 5,514 hands the agent evaluated in 100 games (seeds 11000–11099), every combination of partial melds meeting the objective was listed (about 250 per hand) and ranked by the plan's joint chance (product of the seeds' average chances). Greedy picked a different plan on 18% of hands: 0–4.5% of all-sets or all-runs hands but 24–44% of mixed objectives, where committing to the strongest set first takes a card a run in that suit needed.
 

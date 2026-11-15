@@ -14,8 +14,9 @@ availability_params.json:
   extended during one player's turn (by any player).
 
 The games are the usual test match-up: a ProbabilisticAgent in seat 0 against
-HeuristicAgents. (The committed parameters were measured with the earlier,
-horizon-based ProbabilisticAgent, set to 25 circuits.) The rates come from the
+HeuristicAgents. (The committed parameters were measured with the availability-
+model ProbabilisticAgent, undown_threat 0.065, on seeds 70000 on; a second pass
+with the agent using them changed nothing beyond noise.) The rates come from the
 HeuristicAgents only, since they describe the opponents.
 
 Usage: python measure_availability.py [games per player count] [first seed] [names...]
