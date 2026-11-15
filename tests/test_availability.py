@@ -115,3 +115,11 @@ def test_the_threat_falls_as_the_hand_grows_and_rises_with_unlocking():
     threats = [down_opponent_threat(h, 0.3, 0.5, 0.2) for h in range(1, 6)]
     assert threats == sorted(threats, reverse=True)
     assert down_opponent_threat(3, 0.3, 1.0, 0.2) > down_opponent_threat(3, 0.3, 0.2, 0.2)
+
+
+def test_turns_left_counts_a_round_the_player_ended_as_lasting_at_least_that_long():
+    from measure_availability import kaplan_meier
+    # Ended by others after 0, 1 and 3 turns; the player went out themselves after 2
+    p = kaplan_meier([(0, False), (1, False), (2, True), (3, False)])
+    assert p[:4] == pytest.approx([0.25, 0.25, 0.0, 0.5])
+    assert sum(p) == pytest.approx(1)

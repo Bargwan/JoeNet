@@ -56,3 +56,23 @@ def test_the_open_hand_agent_plays_a_whole_game():
     for ctx in _decisions(5, agents):
         pass
     assert ctx.current_round_idx >= 0
+
+
+def test_with_behaviour_opponents_keep_the_cards_that_fit_their_hands():
+    agents = [HeuristicAgent(random_seed=100 * (i + 1)) for i in range(4)]
+    ctx = next(_decisions(0, agents))
+    view = PlayerView(ctx, 0)
+    plain, modelled = TruthBelief(view, ctx), TruthBelief(view, ctx, behaviour_model=True)
+    assert plain.let_go(1) == 1.0 and plain.take_chance(1, 0.3) == 0.3
+    kappa = modelled.let_go(1)
+    take = modelled.take_chance(2, 0.3)
+    assert kappa.shape == (4, 13) and take.shape == (4, 13)
+    assert np.all((take > 0) & (take < 1))
+    # The card they'd most like to let go links to their hand less than the one they'd keep most
+    from behaviour import link_counts
+    links = link_counts(ctx.players[1].private_hand).sum(axis=0)
+    held = ctx.players[1].private_hand[:, :13] > 0
+    k_held = np.where(held, kappa, np.nan)
+    first = np.unravel_index(np.nanargmax(k_held), k_held.shape)
+    last = np.unravel_index(np.nanargmin(k_held), k_held.shape)
+    assert links[first] <= links[last]

@@ -6,8 +6,8 @@ reads the hidden game state.
 The OpenHandAgent is the ProbabilisticAgent with a different belief. It knows every
 opponent's hand and the stock's contents, but not the stock's order, so it sets a
 ceiling for what awareness of the rest of the game can be worth with this decision
-method. Step 3a (this module, behaviour=False): where the cards are, with the same
-uniform behaviour as the counting belief. Step 3b (behaviour=True): opponents let
+method. Step 3a (behaviour=False): where the cards are, with the same uniform behaviour
+as the counting belief. Step 3b (behaviour=True): opponents who aren't down let
 cards go and take them according to the behaviour model (behaviour.py) applied to
 their true hands, as the BayesianAgent will apply it to its inferred ones.
 
@@ -17,6 +17,7 @@ discard pile, the player's own hand) comes from the view being evaluated.
 """
 import numpy as np
 
+import behaviour
 from agents import ProbabilisticAgent
 from belief_state import BeliefState, _mirror_aces
 
@@ -35,8 +36,11 @@ class TruthBelief(BeliefState):
     where those cards are.
     """
 
-    def __init__(self, view, game):
+    def __init__(self, view, game, behaviour_model=False):
         super().__init__(view)
+        self.behaviour_model = behaviour_model
+        self._kind = behaviour.objective_kind(*view.objective)
+        self._cache = {}
         self._true = {}
         for i in self.known:
             hand = game.players[i].private_hand.astype(float).copy()
@@ -70,6 +74,37 @@ class TruthBelief(BeliefState):
             where[place] = np.where(total > 0, unseen * share, counting[place])
         return where
 
+    # --- Behaviour (step 3b): the behaviour model on each player's true hand ---
+
+    def _modelled(self, player_idx):
+        """True if the behaviour model applies: an opponent who isn't down (as fitted)."""
+        return (self.behaviour_model and player_idx != self.player_idx
+                and not self.view.players[player_idx].is_down)
+
+    def _answer(self, question, player_idx, compute):
+        key = (question, player_idx)
+        if key not in self._cache:
+            self._cache[key] = compute(self.layers[player_idx][:, :13])
+        return self._cache[key]
+
+    def let_go(self, opponent_idx):
+        if not self._modelled(opponent_idx):
+            return super().let_go(opponent_idx)
+        return self._answer('let_go', opponent_idx,
+                            lambda hand: behaviour.let_go(hand, self._kind, self.view.config))
+
+    def take_chance(self, player_idx, average):
+        if not self._modelled(player_idx):
+            return super().take_chance(player_idx, average)
+        return self._answer('take', player_idx, lambda hand: behaviour.take_chance(
+            hand, self._kind, self.view.config, 'take'))
+
+    def may_i_chance(self, player_idx, average):
+        if not self._modelled(player_idx):
+            return super().may_i_chance(player_idx, average)
+        return self._answer('may_i', player_idx, lambda hand: behaviour.take_chance(
+            hand, self._kind, self.view.config, 'may_i'))
+
 
 class OpenHandAgent(ProbabilisticAgent):
     """The ProbabilisticAgent with the truth belief (experiment only)."""
@@ -84,4 +119,4 @@ class OpenHandAgent(ProbabilisticAgent):
         return super().select_action(state_id, view, legal)
 
     def _make_belief(self, view):
-        return TruthBelief(view, self._game)
+        return TruthBelief(view, self._game, behaviour_model=self.behaviour)

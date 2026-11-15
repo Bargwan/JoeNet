@@ -4,8 +4,11 @@ Measures the parameters of the ProbabilisticAgent's availability model
 availability_params.json:
 
 - turns_left: for each number of players, round and circuit, the chance a player
-  gets exactly k more turns this round (k = 0, 1, ...), counted from the start of
-  one of their turns (not counting that turn).
+  gets exactly k more turns this round (k = 0, 1, ...) before another player ends
+  it, counted from the start of one of their turns (not counting that turn). A
+  round the player ended themselves (by going out) is censored: it says only that
+  the others hadn't ended it by then. The table is a Kaplan-Meier estimate, so a
+  strong player who often goes out first doesn't make rounds look shorter.
 - take_rate (alpha): per round, how often an active player takes the top discard
   when they may.
 - may_i_rate (beta): per round, how often an eligible player calls May-I when
@@ -49,6 +52,7 @@ def play(task):
     engine.advance()
 
     turn_starts = []   # (round, circuit, player) for every pickup decision
+    enders = {}        # round -> the player who ended it
     takes = defaultdict(lambda: [0, 0])    # round -> [took, could take]
     may_is = defaultdict(lambda: [0, 0])   # round -> [called, offered]
     run_ends = defaultdict(lambda: [0, 0])  # round -> [ends extended, open ends]
@@ -77,13 +81,43 @@ def play(task):
             may_is[r][0] += action == CallMayI()
             may_is[r][1] += 1
         engine.apply(action)
+        if ctx.current_round_idx != r:
+            enders[r] = i
+    enders.setdefault(r, i)   # the last round ends the game
 
-    # k = how many more turns the same player got in the same round
+    # k = how many more turns the same player got in the same round; censored if
+    # they ended the round themselves
     counts = []
     for n, (r, circuit, player) in enumerate(turn_starts):
         k = sum(1 for r2, _, p2 in turn_starts[n + 1:] if r2 == r and p2 == player)
-        counts.append((r, min(circuit, MAX_CIRCUIT), min(k, MAX_TURNS)))
+        censored = enders.get(r) == player
+        counts.append((r, min(circuit, MAX_CIRCUIT), min(k, MAX_TURNS), censored))
     return num_players, counts, dict(takes), dict(may_is), dict(run_ends)
+
+
+def kaplan_meier(observations):
+    """
+    [P(k) for k = 0..MAX_TURNS] from (k, censored) pairs: a censored k means at
+    least k more turns. The chance left after the last end seen goes to the
+    longest k seen.
+    """
+    ended = [0] * (MAX_TURNS + 1)
+    seen = [0] * (MAX_TURNS + 1)
+    for k, censored in observations:
+        seen[k] += 1
+        ended[k] += not censored
+    at_risk = len(observations)
+    surviving = 1.0
+    probs = [0.0] * (MAX_TURNS + 1)
+    for k in range(MAX_TURNS + 1):
+        if at_risk > 0:
+            p_end = surviving * ended[k] / at_risk
+            probs[k] = p_end
+            surviving -= p_end
+        at_risk -= seen[k]
+    # Chance left after the last end seen (only censored rounds lasted longer)
+    probs[max(k for k in range(MAX_TURNS + 1) if seen[k])] += surviving
+    return probs
 
 
 def build_table(counts):
@@ -92,11 +126,10 @@ def build_table(counts):
     for r in range(7):
         rows = []
         for circuit in range(MAX_CIRCUIT + 1):
-            hist = [0] * (MAX_TURNS + 1)
-            for r2, c2, k in counts:
-                if r2 == r and c2 == circuit:
-                    hist[k] += 1
-            total = sum(hist)
+            observations = [(k, censored) for r2, c2, k, censored in counts
+                            if r2 == r and c2 == circuit]
+            hist = kaplan_meier(observations) if observations else [0.0] * (MAX_TURNS + 1)
+            total = len(observations)
             if total < MIN_SAMPLES and rows:
                 # Too few rounds last this long: the previous row, one circuit on,
                 # given that the round hasn't ended yet
@@ -104,7 +137,7 @@ def build_table(counts):
                 total = sum(shifted)
                 rows.append([p / total for p in shifted] if total else [1.0] + [0.0] * MAX_TURNS)
             else:
-                rows.append([h / total for h in hist] if total else [1.0] + [0.0] * MAX_TURNS)
+                rows.append(hist if total else [1.0] + [0.0] * MAX_TURNS)
         table[r] = rows
     return table
 
