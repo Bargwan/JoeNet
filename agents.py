@@ -874,10 +874,14 @@ class ProbabilisticAgent(HeuristicAgent):
             self._facts = {}
         facts = self._facts.get(id(view))
         if facts is None:  # the entry keeps the view alive, so its id can't be reused
-            facts = {'view': view, 'belief': BeliefState(view),
+            facts = {'view': view, 'belief': self._make_belief(view),
                      'key': [[view.is_key_card(s, r) for r in range(14)] for s in range(4)]}
             self._facts[id(view)] = facts
         return facts
+
+    def _make_belief(self, view):
+        """The belief about where every card is: counting only (OpenHandAgent overrides it)."""
+        return BeliefState(view)
 
     def _placeable_in_sequence(self, view, cards):
         """
