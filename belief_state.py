@@ -102,3 +102,45 @@ class BeliefState:
     def known_held(self, opponent_idx):
         """Cards an opponent is known to hold (a 4 x 14 count tensor)."""
         return self.known[opponent_idx]
+
+    # --- What the availability model asks (each belief answers in its own way) ---
+
+    def drawable(self, hand=None):
+        """
+        Copies (0-2) of each card a stock draw could be (a 4 x 14 tensor). Counting
+        only can't tell the stock from opponents' unknown cards, so it is every
+        card the player could still get.
+        """
+        return self.available(hand)
+
+    def locate(self, unseen):
+        """
+        Where the copies in `unseen` (a 4 x 13 tensor of cards the player hasn't
+        seen) are: {place: 4 x 13 expected copies} for each opponent and the stock.
+        Counting only: in proportion to how many unseen cards each place holds.
+        """
+        total_slots = sum(self.hidden_slots.values())
+        return {place: unseen * (slots / total_slots if total_slots else 0.0)
+                for place, slots in self.hidden_slots.items()}
+
+    def let_go(self, opponent_idx):
+        """
+        How likely an opponent is to discard each card they might hold (1 = as
+        likely as any other; a scalar or a 4 x 13 tensor). Counting only knows
+        nothing of their targets, so every card is equally likely.
+        """
+        return 1.0
+
+    def take_chance(self, player_idx, average):
+        """
+        The chance a player takes the top discard when they may (a scalar or a
+        4 x 13 tensor by card). Counting only: the measured average rate.
+        """
+        return average
+
+    def may_i_chance(self, player_idx, average):
+        """
+        The chance a player calls May-I for a discard when offered (a scalar or a
+        4 x 13 tensor by card). Counting only: the measured average rate.
+        """
+        return average

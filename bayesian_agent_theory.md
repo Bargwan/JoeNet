@@ -79,6 +79,28 @@ $s(c)$ is the chance the pickup was a points swap: higher for 2–7, low for 8�
 
 The `OpenHandAgent` (Section 4) shows how much play could gain from a perfect belief, and so how much better tuning can still be worth. The tuned belief also feeds the availability model directly: an opponent's expected copies of each card ($e_j$) and how likely they are to let a card go ($\kappa_j$).
 
+### One behaviour model, two directions (agreed)
+The likelihood matrices are a **model of behaviour**, not of card location: how likely a player holding certain cards is to discard or take each card. Used backwards, they update the belief from what opponents do; used forwards, they predict what opponents will do, which the availability model needs.
+
+**Link score.** For card $c$ and a hand layer $h_j$ (exact counts, or expected copies in an inferred belief), with $w(c, c')$ the link weights above (set link, run links at distances 1–3):
+$$\text{link}_j(c) = \sum_{c'} h_j(c')\, w(c, c')$$
+It is linear in the layer, so it is one matrix product per opponent and works unchanged on expected copies.
+
+* **Letting a card go:** $\kappa_j(c) \propto e^{-\lambda\, \text{link}_j(c)} \cdot \text{penalty}(c)^{\gamma}$. Unlinked cards (the outliers) go first, and among cards of similar links the costlier ones: people drop high cards before low ones. $\gamma = 0$ means points don't matter. The card a player draws is scored against their hand the same way.
+* **Taking a card** (the discard, or a May-I): more likely the more it links to the player's hand, plus the points-swap chance $s(c)$ for low cards; scaled so the averages match the measured take and May-I rates ($\alpha$, $\beta$).
+
+**Both directions use the same numbers.** Backwards, $P(\text{discard } c \mid \text{hand})$ and $P(\text{take } c \mid \text{hand})$ are the likelihoods of the updates above. Forwards, they are $\kappa_j$ and the chance a player ahead intercepts a card the agent wants. So one fit (stage 1 of the tuning, replaying recorded games and scoring how well the model predicts the HeuristicAgents' real discards and pickups) serves both, with no separate settings.
+
+**Which agent uses it:**
+
+| Agent | Belief layers | Behaviour |
+| :--- | :--- | :--- |
+| `ProbabilisticAgent` | Counting (even spread) | None: every card equally likely to be let go ($\kappa = 1$), measured average take and May-I rates |
+| `BayesianAgent` | Inferred, updated by the behaviour model | The behaviour model on the inferred layers |
+| `OpenHandAgent` | The truth | The same behaviour model on the true layers |
+
+The availability model asks the belief, not the agent: the hidden copies of each card in each place, how likely each opponent is to let each card go, and how likely each player is to take it. Each belief answers in its own way.
+
 ### Rebalancing
 After every update, all layers are adjusted so that both conservation rules hold again.
 
@@ -152,6 +174,8 @@ The same agent is run with three beliefs about where the cards are:
 | Inferred from opponents' pickups and discards | `BayesianAgent` | Estimates of opponents' hands and targets |
 | The truth | `OpenHandAgent` | Every opponent's hand and the stock's contents, but not the stock's order |
 
+The `BayesianAgent` and the `OpenHandAgent` share one behaviour model (Section 2, *One behaviour model, two directions*), so they differ only in where they believe the cards are. The `OpenHandAgent` is therefore a ceiling for this decision method with this model of how people behave, not an absolute ceiling (which would need each opponent's real policy).
+
 The gaps between them answer the question:
 * **OpenHand − counting:** the most that awareness can be worth with this decision method. If it is small, focusing on your own hand is close to optimal and inference can't add much.
 * **Bayesian − counting:** how much of that the inference captures.
@@ -183,7 +207,7 @@ The `BayesianAgent` is expected to beat the `ProbabilisticAgent`, and with this 
 ### The availability model (built: stage 2)
 The formulas are in `probabilistic_agent_theory.md`, Section 2. In outline:
 * **How long the round lasts:** a table measured from games, $P(k)$, replaces the horizon. There is no optimism setting.
-* **Chances per turn,** by four routes: the upstream discard, a stock draw, other opponents' discards via May-I (if the active player declines them and no one ahead calls), and each May-I's own stock card. Each opponent's discard is weighted by $\kappa_j(c)$, how likely they are to let card $c$ go. **This is where the beliefs differ:** counting-only $\kappa = 1$ (a random unseen card); truth, near 0 for cards that fit their partial melds; inferred, in between.
+* **Chances per turn,** by four routes: the upstream discard, a stock draw, other opponents' discards via May-I (if the active player declines them and no one ahead calls), and each May-I's own stock card. Each opponent's discard is weighted by $\kappa_j(c)$, how likely they are to let card $c$ go. **This is where the beliefs differ:** counting-only $\kappa = 1$ (a random unseen card); truth and inferred, from the shared behaviour model on their layers (Section 2).
 * **Every meld counts.** The chance of completing the objective counts every run and set the cards held or arriving could make, not one planned meld per requirement:
 $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 
@@ -219,7 +243,12 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 
    It is recomputed from the `PlayerView` at each decision. That works only while nothing is inferred: the view holds running totals (what each opponent picked up, discarded and laid), not the order of events or the table at the time.
 2. **Availability model** (done: `availability.py`, Section 4): $p_{win}$ from where each needed card is, inside the EV formula. With the counting-only belief it is now the `ProbabilisticAgent`'s only $p_{win}$; the horizon is gone.
-3. **Truth view and `OpenHandAgent`:** a privileged, experiment-only view that fills the belief tensor with the real hands and the stock's contents. Measuring it against stage 2 gives the most that awareness can be worth. **Decision point:** if the gap is small, stop here rather than build the inference.
+3. **Truth view and `OpenHandAgent`:** a privileged, experiment-only view that fills the belief tensor with the real hands and the stock's contents. Measuring it against stage 2 gives the most that awareness can be worth. In three steps:
+   1. **Refactor:** the availability model asks the belief for the hidden copies of each card in each place, the chance each opponent lets each card go, and the chance each player takes it. The counting belief gives today's answers, checked by trace replay to leave the `ProbabilisticAgent`'s decisions unchanged.
+   2. **Behaviour model** (Section 2): the link matrix, $\kappa$ and take chances, fitted by replaying recorded games. Shared code that stage 4 reuses.
+   3. **`OpenHandAgent`:** the truth layers, in a separate experiment-only module (`open_hand.py`) and the only code that reads the hidden game state. Measured against the `ProbabilisticAgent` first with locations only (uniform behaviour), then with the behaviour model, to see which part of awareness matters; `undown_threat` re-checked for each.
+
+   **Decision point:** if the gap is small, stop here rather than build the inference.
 4. **Likelihood updates (`BayesianAgent`):** the likelihood matrices from Section 2, first measured from games, then tuned, and rebalancing. Measured against stages 2 and 3.
 
    **Updating is a Markov process:** the belief summarises everything seen so far, so each event updates it and is then forgotten; no history is stored. But each update has to be applied **as the event happens**, with the table as it was then: an opponent discarding the 9♠ while a 5–8♠ run is on the table means something different from the same discard before that run existed. So this stage needs:

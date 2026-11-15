@@ -558,10 +558,10 @@ class ProbabilisticAgent(HeuristicAgent):
 
     def _get_expected_stock_value(self, view, hand_tensor, player_idx):
         """
-        Average penalty value of a card not yet seen (stock or opponents' unknown
-        cards), used as the value of a blind stock card.
+        Average penalty value of a card a stock draw could be (counting only: any
+        card not yet seen), used as the value of a blind stock card.
         """
-        available = self._get_available_tensor(view, hand_tensor, player_idx)
+        available = self._get_drawable_tensor(view, hand_tensor)
         weights = self._get_penalty_weights(view)
 
         total_unknown_cards = np.sum(available[:, :13])
@@ -635,7 +635,7 @@ class ProbabilisticAgent(HeuristicAgent):
         if take_ev <= keep_all:
             return False
 
-        unseen = self._get_available_tensor(view, hand_tensor, player_idx)[:, :13].astype(float)
+        unseen = self._get_drawable_tensor(view, hand_tensor)[:, :13].astype(float)
         unseen[top_suit, top_rank] = max(0.0, unseen[top_suit, top_rank] - 1)
         total = unseen.sum()
         if total == 0:
@@ -791,7 +791,9 @@ class ProbabilisticAgent(HeuristicAgent):
         unknown = float(np.sum(available[:, :13]))
         avg_unknown_card_val = np.sum(available * weights) * 100.0 / max(1.0, unknown)
 
-        p_lose = self._calculate_avalanche_threat(view, player_idx, available, unknown)
+        drawable = self._get_drawable_tensor(view, hand_tensor)
+        p_lose = self._calculate_avalanche_threat(view, player_idx, drawable,
+                                                  float(np.sum(drawable[:, :13])))
         # Deadwood that others' run extensions are likely to unlock needs no discard
         turns_to_shed = deadwood_cards - self._deadwood_unlocked(view, deadwood, deadwood_cards)
         p_out = p_win * (1.0 - p_lose) ** (self.survival_weight * turns_to_shed)
@@ -856,6 +858,10 @@ class ProbabilisticAgent(HeuristicAgent):
         unseen cards plus the top discard (see BeliefState.available).
         """
         return self._view_facts(view)['belief'].available(hand_tensor)
+
+    def _get_drawable_tensor(self, view, hand_tensor):
+        """Copies (0-2) of each card a stock draw could be (see BeliefState.drawable)."""
+        return self._view_facts(view)['belief'].drawable(hand_tensor)
 
     def _view_facts(self, view):
         """
@@ -1015,7 +1021,7 @@ class ProbabilisticAgent(HeuristicAgent):
         A down opponent goes out if they can place all but one of their cards plus
         the card they take (_unlock_threat): the cards they hold weren't placeable
         when they last played and become so only as runs on the table grow. k is
-        the share of unseen cards that are Key Cards. An opponent who isn't down
+        the share of the cards a stock draw could be that are Key Cards. An opponent who isn't down
         rarely goes down and out in one turn: undown_threat.
         """
         outs = sum(float(available_tensor[s, r]) for s in range(4) for r in range(13)

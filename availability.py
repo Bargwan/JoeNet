@@ -9,9 +9,12 @@ stock draw (when the discard isn't wanted), other opponents' discards via May-I
 many turns are left comes from a table measured from games
 (measure_availability.py), so the chance of the round ending first is built in.
 
-Where cards are comes from a belief (belief_state.py). With the counting-only
-belief, an opponent's discard is a random unseen card; a truth or inferred belief
-can say which cards each opponent would keep (`keep`).
+Where cards are, and how players behave, comes from a belief (belief_state.py):
+where the unseen copies are (`locate`), how likely each opponent is to let each
+card go (`let_go`), and how likely each player is to take or May-I it
+(`take_chance`, `may_i_chance`). With the counting-only belief, an opponent's
+discard is a random unseen card and players take cards at the measured average
+rates; a truth or inferred belief can answer from each player's hand.
 """
 import functools
 import json
@@ -79,17 +82,15 @@ class Availability:
         self.copies = unseen
 
         # Where those copies are: each opponent's unknown cards and the stock
-        slots = belief.hidden_slots
-        total_slots = sum(slots.values())
-        stock_size = max(1, slots[belief.stock])
-        share = {place: (s / total_slots if total_slots else 0.0) for place, s in slots.items()}
-        in_stock = unseen * share[belief.stock]
+        where = belief.locate(unseen)
+        stock_size = max(1, belief.hidden_slots[belief.stock])
+        in_stock = where[belief.stock]
         stock_draw = in_stock / in_stock.sum() if in_stock.sum() > 0 else in_stock
 
         def discard_chance(j):
             """The chance opponent j's discard is each card (their hand plus their draw)."""
-            weights = unseen * share[j] + in_stock / stock_size
-            weights = weights * self.keep(j)
+            weights = where[j] + in_stock / stock_size
+            weights = weights * belief.let_go(j)
             total = weights.sum()
             return weights / total if total > 0 else weights
 
@@ -110,12 +111,13 @@ class Availability:
             for j in range(n):
                 if j in (me, upstream):
                     continue
-                reach = 1.0 - alpha  # the active player (after j) declines it
+                # the active player (after j) declines it
+                reach = 1.0 - belief.take_chance((j + 1) % n, alpha)
                 m = (j + 2) % n
                 while m != me:
                     if m != j and not players[m].is_down \
                             and players[m].may_is_used < view.config.max_may_is:
-                        reach *= 1.0 - beta
+                        reach *= 1.0 - belief.may_i_chance(m, beta)
                     m = (m + 1) % n
                 q_may += discard_chance(j) * reach
         calls_per_turn = float((q_may * wanted).sum())
@@ -133,14 +135,6 @@ class Availability:
         self.have_one = 1.0 - np.exp(-self.arrivals)
         # The most cards the player can gain within k turns: one per turn, two per May-I
         self.card_budget = ks + 2 * np.minimum(may_is_left, ks)
-
-    def keep(self, opponent_idx):
-        """
-        How likely opponent j is to discard each card they might hold (1 = as
-        likely as any other). The counting-only belief knows nothing of their
-        targets, so every card is equally likely.
-        """
-        return 1.0
 
     def run_chance(self, suit, positions):
         """P_k: the chance of getting every missing card of a run (positions 0-13)."""
