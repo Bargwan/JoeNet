@@ -100,6 +100,10 @@ class GameContext:
         self.player_discard_counts = np.zeros((4, 4, 14), dtype=np.int8)
         self.player_pickup_counts = np.zeros((4, 4, 14), dtype=np.int8)
         self.player_laid_counts = np.zeros((4, 4, 14), dtype=np.int8)
+        # Per player: how many times each card was thrown back, that is discarded on
+        # the turn it was drawn from the stock. Public (everyone sees whether the
+        # discard is the card just drawn); also counted in player_discard_counts.
+        self.player_thrown_back_counts = np.zeros((4, 4, 14), dtype=np.int8)
 
         # Game State Markers
         self.active_player_idx = 0
@@ -114,6 +118,11 @@ class GameContext:
         # Whether the top discard can be taken. False once it has been taken and the
         # card beneath exposed: that card stays buried (see dead_cards).
         self.top_discard_available = True
+        # Whether the top discard was thrown back (the card its discarder had just
+        # drawn from the stock). Public.
+        self.top_discard_thrown_back = False
+        # The card the active player drew from the stock this turn, if any
+        self.stock_card_this_turn = None
         # How the last round ended: 'out', 'stalemate' or 'cap' (see calculate_scores),
         # with each player's final hand and down status, and the circuits it lasted.
         # The next deal replaces the live hands, so these keep the round's end state.
@@ -153,6 +162,9 @@ class GameContext:
         self.player_discard_counts.fill(0)
         self.player_pickup_counts.fill(0)
         self.player_laid_counts.fill(0)
+        self.player_thrown_back_counts.fill(0)
+        self.top_discard_thrown_back = False
+        self.stock_card_this_turn = None
 
         for player in self.players:
             player.hand_list.clear()
@@ -289,6 +301,7 @@ class GameContext:
     def execute_pickup_discard(self):
         """The active player takes the top discard."""
         card = self._take_top_discard()
+        self.stock_card_this_turn = None
         self.active_player.receive_cards([card])
         self._record_action(self.player_pickup_counts, self.active_player_idx,
                             int(card.suit), int(card.rank))
@@ -310,7 +323,9 @@ class GameContext:
 
     def execute_pickup_stock(self):
         """The active player draws the top stock card."""
-        self.active_player.receive_cards([self._draw_from_stock()])
+        card = self._draw_from_stock()
+        self.stock_card_this_turn = card
+        self.active_player.receive_cards([card])
 
     def execute_may_i_call(self):
         """The May-I caller takes the top discard plus the top stock card."""
@@ -497,6 +512,16 @@ class GameContext:
             int(card_to_discard.suit),
             int(card_to_discard.rank)
         )
+        # Thrown back: the card just drawn from the stock (a copy of the same card
+        # in hand leaves the hand the same, so it counts as the same card)
+        drawn = self.stock_card_this_turn
+        self.top_discard_thrown_back = (
+            drawn is not None and player_idx == self.active_player_idx
+            and (drawn.suit, drawn.rank) == (card_to_discard.suit, card_to_discard.rank))
+        if self.top_discard_thrown_back:
+            self._record_action(self.player_thrown_back_counts, player_idx,
+                                int(card_to_discard.suit), int(card_to_discard.rank))
+        self.stock_card_this_turn = None
 
     def execute_table_play(self, player_idx: int, card_index: int, destination: int):
         """Moves one Key Card from the player's hand onto the chosen meld destination."""
@@ -568,6 +593,7 @@ class GameContext:
         new_ctx.player_discard_counts = self.player_discard_counts.copy()
         new_ctx.player_pickup_counts = self.player_pickup_counts.copy()
         new_ctx.player_laid_counts = self.player_laid_counts.copy()
+        new_ctx.player_thrown_back_counts = self.player_thrown_back_counts.copy()
 
         # Copy State Markers
         new_ctx.active_player_idx = self.active_player_idx
@@ -577,6 +603,8 @@ class GameContext:
         new_ctx.top_discarder_idx = self.top_discarder_idx
         new_ctx.stock_draw_pending = self.stock_draw_pending
         new_ctx.top_discard_available = self.top_discard_available
+        new_ctx.top_discard_thrown_back = self.top_discard_thrown_back
+        new_ctx.stock_card_this_turn = self.stock_card_this_turn
         new_ctx.may_i_target_idx = self.may_i_target_idx
 
         return new_ctx

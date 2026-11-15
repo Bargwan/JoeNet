@@ -43,6 +43,7 @@ class PlayerView:
         self.player_pickup_counts = _read_only(ctx.player_pickup_counts)
         self.player_discard_counts = _read_only(ctx.player_discard_counts)
         self.player_laid_counts = _read_only(ctx.player_laid_counts)
+        self.player_thrown_back_counts = _read_only(ctx.player_thrown_back_counts)
 
     # --- Round state ---
 
@@ -99,6 +100,11 @@ class PlayerView:
     @property
     def top_discard_available(self):
         return self._ctx.top_discard_available
+
+    @property
+    def top_discard_thrown_back(self):
+        """Whether the top discard is the card its discarder had just drawn from the stock."""
+        return self._ctx.top_discard_thrown_back
 
     @property
     def sets_on_table(self):

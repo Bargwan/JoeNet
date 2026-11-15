@@ -60,6 +60,7 @@ Many fields are `4 x 14` count arrays: rows are suits, columns are positions `0 
 | `table_sets`, `table_runs` | Count tensors of the cards in sets and in runs: the running totals of the records. |
 | `dead_cards` | Count tensor of discards that can no longer be taken (everything except an available top card). |
 | `player_discard_counts`, `player_pickup_counts`, `player_laid_counts` | Per player, how many times each card was discarded, picked up (including May-Is) or laid on the table this round. Public; capped at 10. |
+| `player_thrown_back_counts` | Per player, how many times each card was thrown back: discarded on the turn it was drawn from the stock (also counted as a discard). Public; capped at 10. `top_discard_thrown_back` says whether the top discard was. |
 | `active_player_idx`, `dealer_idx`, `current_round_idx` | Whose turn it is, who dealt, and the round (0-6). |
 | `turns_this_round` | Turns started this round. `current_circuit` is this divided by the number of players. |
 | `may_i_target_idx`, `stock_draw_pending` | The May-I offer in progress, and whether the active player still has to draw from the stock. |
@@ -174,7 +175,7 @@ while (decision := engine.decider()) is not None:
 ## 7. Agents (`agents.py`)
 Every agent implements `select_action(state_id, view, legal)` and returns one of `legal`.
 
-* **`PlayerView`** (`player_view.py`) is all an agent sees: its own hand (`view.me`), and public information. That covers opponents' hand sizes, down status, scores and May-Is used (`OpponentInfo`); the table melds and read-only count tensors; the discard pile; pickup, discard and laid counts; and rules queries such as `is_key_card`.
+* **`PlayerView`** (`player_view.py`) is all an agent sees: its own hand (`view.me`), and public information. That covers opponents' hand sizes, down status, scores and May-Is used (`OpponentInfo`); the table melds and read-only count tensors; the discard pile; pickup, discard, thrown-back and laid counts; and rules queries such as `is_key_card`.
 * **`view.lookahead()`** gives a copy of the game for trying moves. The cards the player can't see (opponents' hands and the stock) are reshuffled among those places, and the copy has its own random generator, so look-ahead can neither read hidden cards nor disturb the real game.
 
 ### 7.1 `RandomAgent`

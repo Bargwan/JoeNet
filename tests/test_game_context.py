@@ -110,6 +110,56 @@ class TestGameContextIntegrity(unittest.TestCase):
         self.assertEqual(self.ctx.dead_cards[:, :13].sum(), 2)
         verify_mass_integrity(self, self.ctx)
 
+class TestThrownBack(unittest.TestCase):
+    """Whether a discard is the card just drawn from the stock is public."""
+
+    def setUp(self):
+        self.ctx = GameContext(num_players=4, seed=3)
+        self.ctx.execute_deal()
+        self.ctx.active_player_idx = 0
+        self.p0 = self.ctx.players[0]
+
+    def _index_of(self, card):
+        return next(i for i, c in enumerate(self.p0.hand_list) if c is card)
+
+    def test_discarding_the_drawn_card_is_thrown_back(self):
+        drawn = self.ctx.deck[-1]
+        self.ctx.execute_pickup_stock()
+        self.ctx.execute_discard(0, self._index_of(drawn))
+
+        view = PlayerView(self.ctx, 1)
+        self.assertTrue(view.top_discard_thrown_back)
+        self.assertEqual(view.player_thrown_back_counts[0, int(drawn.suit), int(drawn.rank)], 1)
+        self.assertEqual(view.player_thrown_back_counts.sum(), 1 + (int(drawn.rank) == 0))
+
+    def test_discarding_another_card_is_not_thrown_back(self):
+        drawn = self.ctx.deck[-1]
+        self.ctx.execute_pickup_stock()
+        other = next(i for i, c in enumerate(self.p0.hand_list)
+                     if (c.suit, c.rank) != (drawn.suit, drawn.rank))
+        self.ctx.execute_discard(0, other)
+
+        self.assertFalse(self.ctx.top_discard_thrown_back)
+        self.assertEqual(self.ctx.player_thrown_back_counts.sum(), 0)
+
+    def test_taking_the_discard_is_never_thrown_back(self):
+        top = self.ctx.discard_pile[-1]
+        self.ctx.execute_pickup_discard()
+        self.ctx.execute_discard(0, self._index_of(top))
+
+        self.assertFalse(self.ctx.top_discard_thrown_back)
+        self.assertEqual(self.ctx.player_thrown_back_counts.sum(), 0)
+
+    def test_a_new_deal_clears_it(self):
+        drawn = self.ctx.deck[-1]
+        self.ctx.execute_pickup_stock()
+        self.ctx.execute_discard(0, self._index_of(drawn))
+        self.ctx.execute_deal()
+
+        self.assertFalse(self.ctx.top_discard_thrown_back)
+        self.assertEqual(self.ctx.player_thrown_back_counts.sum(), 0)
+
+
 class TestGameContext(unittest.TestCase):
 
     def test_initialization(self):
