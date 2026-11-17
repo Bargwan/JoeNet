@@ -1,6 +1,8 @@
 # BayesianAgent: Design (planned)
 
-The `BayesianAgent` will extend the `ProbabilisticAgent` by replacing its assumption that **every unseen card is equally likely to be anywhere** with a belief about **where each card is**, updated from what opponents do. It is not implemented yet; `agents.py` holds a stub whose docstring summarises this design.
+The `BayesianAgent` will extend the `ProbabilisticAgent` by replacing its assumption that **every unseen card is equally likely to be anywhere** with a belief about **where each card is**, updated from what opponents do. It is not implemented; `agents.py` holds a stub whose docstring summarises this design.
+
+**Outcome (November 2026): not built.** The experiments in Section 8 found that awareness of opponents' hands is worth little that an agent can use in play, so work stopped at the decision point in Section 5 and the `ProbabilisticAgent` remains the playing agent.
 
 Status of each part:
 * **Agreed:** the owner's design (Sections 1–3), the approach in Section 4 and the staged plan in Section 5.
@@ -249,7 +251,9 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
    3. **`OpenHandAgent`:** the truth layers, in a separate experiment-only module (`open_hand.py`) and the only code that reads the hidden game state. Measured against the `ProbabilisticAgent` first with locations only (uniform behaviour), then with the behaviour model, to see which part of awareness matters; `undown_threat` re-checked for each.
 
    **Decision point:** if the gap is small, stop here rather than build the inference.
-4. **Likelihood updates (`BayesianAgent`):** the likelihood matrices from Section 2, first measured from games, then tuned, and rebalancing. Measured against stages 2 and 3.
+
+   **Outcome:** stopped here (Section 8). With the EV method the gap is too small to measure; with rollouts it is real per decision, but a belief from public information recovers little of it and the one rollout agent tried played worse.
+4. **Likelihood updates (`BayesianAgent`):** not built; a sampled belief was tried offline instead (Section 8). As planned: the likelihood matrices from Section 2, first measured from games, then tuned, and rebalancing. Measured against stages 2 and 3.
 
    **Updating is a Markov process:** the belief summarises everything seen so far, so each event updates it and is then forgotten; no history is stored. But each update has to be applied **as the event happens**, with the table as it was then: an opponent discarding the 9♠ while a 5–8♠ run is on the table means something different from the same discard before that run existed. So this stage needs:
    * **a public event stream:** the game tells every agent about each public event as it happens (a pickup, discard, May-I or placement), with the public state at that moment;
@@ -282,3 +286,88 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 2. **Opponents who are down:** their pickups are Key Cards for the table, not meld-building. Should their updates use a separate, simpler rule?
 3. **Discard pile layer:** it is known exactly. Keep it as a layer for uniformity, or treat it as part of the "known" mask?
 4. **Hand potential vs EV:** resolved (Section 4). The hand potential (the availability model) works out $p_{win}$ inside the `ProbabilisticAgent`'s EV formula, so the two agents differ only in their belief and can be compared directly.
+
+---
+
+## 8. Results: what awareness is worth
+
+**In short.** Knowing opponents' hands helps only through Monte Carlo rollouts, and even perfect knowledge adds about 2–3 points to a single discard decision. A belief inferred from public information recovers under 1 point of that. The EV method gains nothing from knowing the hands, and the one attempt to play with rollouts did worse than the `ProbabilisticAgent`. With the methods tried, focusing on your own hand, plus counting, is the better strategy.
+
+The scripts are in `experiments/awareness/`. Points are penalties: in play tests a positive difference is worse; per-decision figures are given as points gained.
+
+### With the EV method (play tests)
+800 matched games (seeds 17000–17799), seat 0 against three `HeuristicAgent`s, difference from the `ProbabilisticAgent` (counting):
+
+| Belief | Points per game |
+| :--- | :--- |
+| Truth for card locations only, before the thrown-back route | +11.0 ± 10.3 |
+| Truth for card locations only, after it | +0.9 ± 10.4 |
+| Truth in every part of the belief, after it | +6.3 ± 10.1 |
+| Truth for locations, both agents with the agent's own May-I rule | 0.0 ± 10.4 |
+| Truth in every part, both with the May-I rule | +3.3 ± 10.7 |
+
+* **No measurable gain.** Anything under about 10 points per game can't be detected at 800 games, and nothing points to a gain.
+* **The May-I rule was set aside.** Counting a May-I only for cards the agent's own rule would call agrees with its calls 95.5% of the time, but made both agents about 12 points worse and far slower (36 s per game): it exposes the shortfall below.
+* **$p_{win}$ is still too low late in the round.** Predicted 0.675, completed 0.778 (10,882 predictions). By the Kaplan-Meier chance of holding the objective within $k$ turns, the model is too high early (0.172 against 0.107 at $k = 1$) and 8–9 points too low from $k = 10$. No missing route was found: 96% of the cards in late melds were already held or wanted. Open.
+
+### Rollouts on sampled positions (offline)
+Positions are seat 0's discard decisions, while not down, in games of four `HeuristicAgent`s. Every candidate discard is played to the end of the round many times, each seat following a fast policy, and the candidates are compared by seat 0's points minus the opponents' average. **Truth** rollouts keep the real hands and reshuffle only the stock; **counting** rollouts reshuffle every card seat 0 can't see (`PlayerView.lookahead`). Choices are judged on truth rollouts they didn't use. Seat 0 plays on as a `HeuristicAgent` in every rollout, so each figure is the value of improving one decision, and the values don't add up over a game.
+
+**Truth against counting** (202 positions from 100 games, 200 rollouts per candidate, opponents simulated by their own code):
+
+| Comparison | Points gained per decision |
+| :--- | :--- |
+| Truth's choice over counting's | 3.1 ± 1.2 |
+| Truth's choice over the `HeuristicAgent`'s discard | 5.6 ± 1.7 |
+| Counting's choice over the `HeuristicAgent`'s discard | 2.5 ± 1.5 |
+
+* **The gain is in seat 0's own score** (2.5 ± 1.1 fewer points; it goes down 2.1 percentage points more often), not in starving opponents: the discard is taken or May-I'd equally often.
+* **Defensive discards have no support.** A card the next player holds a run neighbour for is taken about 20 percentage points more often, yet discarding it costs seat 0 nothing measurable (−0.3 ± 1.0 points).
+* **Simple features don't explain it.** A link in the stock is worth no more than one in an opponent's hand (1.6 ± 0.7 against 1.3 ± 0.7 points), and fitted terms for where the linking cards are recovered nothing.
+* **It doesn't depend on knowing the opponents' code.** With opponents simulated by the behaviour model in both arms, truth over counting is 2.6 ± 1.1.
+
+**A sampled Bayesian belief** (`bayes_belief.py`). Deals of the unseen cards are drawn by Metropolis sampling: cards an opponent publicly took stay in their hand, and swaps of the other cards are accepted according to how well the deal explains each opponent's discards, takes, passes and May-I decisions this round, scored by the behaviour model. An opponent's hand at the time of a past action is rebuilt from the dealt hand (public departures since added back, public arrivals removed, the rest scaled to the hand size they had). Against the real hands (91 positions):
+
+| Belief | Mean squared error | AUC |
+| :--- | :--- | :--- |
+| Counting | 0.163 | 0.63 |
+| Takes, passes and May-Is only | 0.159 | 0.67 |
+| Discards only | 0.154 | 0.71 |
+| All actions | 0.151 | 0.72 |
+
+* **It finds linked cards and is blind to isolated ones.** On cards an opponent holds that are linked to others in their hand it puts 0.32 expected copies (counting 0.23); on isolated ones 0.21 (counting 0.22), the same as on cards they don't hold.
+* **Importance weighting failed** (a few of 3,000 random deals took all the weight); sampling by swaps fixed it. About 12 s per position for 200 deals.
+
+**Rollouts from the belief** (behaviour-model opponents; points gained over counting's choice):
+
+| | 202 positions, all circuits | 304 positions, circuit 6 on |
+| :--- | :--- | :--- |
+| Truth | 2.6 ± 1.1 | 1.9 ± 0.9 |
+| Belief | 0.8 ± 1.0 | 0.85 ± 0.95 |
+| Publicly taken cards pinned, no inference | 0.7 ± 1.2 | 0.2 ± 0.9 |
+
+The belief recovers under half of truth's gain, and matches truth only from circuit 11 (3.1 ± 2.7 against 3.4 ± 2.6).
+
+**Rollouts against the EV method** (270 late-round positions; points gained over the `ProbabilisticAgent`'s discard, by rollouts per candidate):
+
+| Rollouts per candidate | Counting | Belief | Truth |
+| :--- | :--- | :--- | :--- |
+| 200 | 2.7 ± 1.4 | 3.3 ± 1.3 | 4.2 ± 1.4 |
+| 100 | 1.5 ± 1.3 | 2.5 ± 1.2 | 3.9 ± 1.4 |
+| 50 | 0.9 ± 1.3 | 1.9 ± 1.2 | 3.3 ± 1.3 |
+
+* **The `OpenHandAgent` (EV method, truth) gains nothing here either:** −0.7 ± 1.0.
+* **The EV method ranks candidates reasonably but exaggerates the differences.** Within a decision its EV explains 37% of the real differences between candidates (card features alone: 16%), with a slope of 0.67; its chances of going down and out have slopes of 0.61 and 0.60. Fitted corrections gained nothing (0.4 ± 0.7).
+* **A shortlist keeps most of the gain.** Counting rollouts on the EV method's top four, 200 each: 2.3 ± 1.1. Narrowing in stages (top eight for 25 rollouts, four for 25 more, two for 150 more; 600 rollouts) gives 2.4 ± 1.4.
+
+### The rollout agent (play test)
+The `ProbabilisticAgent`, except that discards from circuit 6 on, while not down, are chosen by counting rollouts with the staged plan above (about 17 such decisions per game; the rollouts overrule the EV choice in about three quarters of them). Stopped at 250 of 800 matched games:
+
+* **19.8 ± 16.5 points per game worse** than the `ProbabilisticAgent`; game win 42% against 47%; about 300 s per game against 18 s.
+* **Worse the more often the rollouts overruled the EV method:** −4.9 ± 26.7 in games with 9 or fewer overrules, +43.8 ± 28.4 with 15 or more.
+* **The cause is untested.** Either the rollouts' continuation (a `HeuristicAgent`) clashes with the agent's real play (the EV method), or the per-decision gains don't add up over a game.
+
+### Where this leaves the design
+* **The `BayesianAgent` is not built.** Its best case is under 1 point per decision, through a method that didn't survive a play test.
+* **Parked:** play that looks at the game standing (helping a downstream opponent go out to bust the leader); a belief over which melds each opponent is chasing; the late-round $p_{win}$ shortfall; the meld-plan tie-break (two plans level on $p_{win}$ are separated by rounding, and the EV can swing by about 15 points); a rollout agent whose continuation matches its own play.
+* **Every result is against `HeuristicAgent`s.**

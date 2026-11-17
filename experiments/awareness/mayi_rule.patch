@@ -1,0 +1,218 @@
+diff --git a/agents.py b/agents.py
+index dd90938..911db46 100644
+--- a/agents.py
++++ b/agents.py
+@@ -947,45 +947,93 @@ class ProbabilisticAgent(HeuristicAgent):
+         p_win, slotted_mask = cache[key]
+         return p_win, slotted_mask.copy()
+ 
++    def _own_rules(self, view):
++        """
++        (take, may_i): 4 x 13 masks of the cards the player would take from the
++        upstream player, and call a May-I for, on a later turn (see _take_mask and
++        _may_i_mask). Worked out once per view, take first; None while being worked
++        out, so the p_win estimates made meanwhile use the plain rule (any wanted
++        card) for whichever isn't ready yet, and are dropped afterwards.
++        """
++        facts = self._view_facts(view)
++        if 'take' in facts:
++            return facts['take'], facts['may_i']
++        facts['take'] = facts['may_i'] = None
++        facts['take'] = self._take_mask(view)
++        facts.pop('allocations', None)
++        facts['may_i'] = self._may_i_mask(view)
++        facts.pop('allocations', None)
++        return facts['take'], facts['may_i']
++
++    def _candidate_cards(self, view):
++        """The cards the view's hand wants (fit a seed) with a copy it could still get."""
++        hand = view.me.private_hand
++        req_sets, req_runs = view.objective
++        available = self._get_available_tensor(view, hand, view.player_idx)
++        cards = []
++        for seed in self._parse_all_valid_seeds(hand, req_sets, req_runs):
++            if seed['type'] == 'set':
++                cards += [(s, seed['target_rank']) for s in range(4)]
++            else:
++                cards += [(seed['suit'], pos % 13) for pos in seed['missing_ranks']]
++        return [c for c in dict.fromkeys(cards) if available[c] > 0]
++
+     def _take_mask(self, view):
+         """
+-        The cards the player would take from the upstream player on a later turn,
+-        rather than draw from the stock: those that raise p_win more than a stock
+-        draw would, judged for the view's hand
++        The cards the player would take from the upstream player rather than draw
++        from the stock: those that raise p_win more than a stock draw would, judged
++        for the view's hand
+             p_win(hand + card) > p_win(hand, with one more turn)
+         This predicts the agent's own pickups well (AUC 0.90, and about the right
+-        number of them). Worked out once per view; None while it is being worked
+-        out (its own p_win estimates use the plain rule: any wanted card).
++        number of them).
+         """
+-        facts = self._view_facts(view)
+-        if 'take' in facts:
+-            return facts['take']
+-        facts['take'] = None
+         hand = view.me.private_hand
+         req_sets, req_runs = view.objective
+         take = np.zeros((4, 13))
+         if not view.me.is_down and req_sets + req_runs > 0:
+             base, _ = self._find_best_seed_allocation(hand, req_sets, req_runs, view,
+                                                       view.player_idx, extra_turns=1)
+-            available = self._get_available_tensor(view, hand, view.player_idx)
+-            for seed in self._parse_all_valid_seeds(hand, req_sets, req_runs):
+-                if seed['type'] == 'set':
+-                    cards = [(s, seed['target_rank']) for s in range(4)]
+-                else:
+-                    cards = [(seed['suit'], pos % 13) for pos in seed['missing_ranks']]
+-                for s, r in cards:
+-                    if take[s, r] or available[s, r] == 0:
+-                        continue
+-                    with_card = hand.copy()
+-                    add_card(with_card, s, r)
+-                    p, _ = self._find_best_seed_allocation(with_card, req_sets, req_runs,
+-                                                           view, view.player_idx)
+-                    take[s, r] = p > base
+-        facts['take'] = take
+-        # p_win estimates made while working it out used the plain rule: drop them
+-        facts.pop('allocations', None)
++            for s, r in self._candidate_cards(view):
++                with_card = hand.copy()
++                add_card(with_card, s, r)
++                p, _ = self._find_best_seed_allocation(with_card, req_sets, req_runs,
++                                                       view, view.player_idx)
++                take[s, r] = p > base
+         return take
+ 
++    def _may_i_mask(self, view):
++        """
++        The cards the player would call a May-I for: the agent's own May-I rule
++        (_may_i_worth) applied to the view's hand and each card it wants. Without
++        it the model counts a call for every wanted card offered, about four times
++        the agent's real calls.
++        """
++        hand = view.me.private_hand
++        may_i = np.zeros((4, 13))
++        if view.me.is_down or view.me.may_is_used >= view.config.max_may_is \
++                or sum(view.objective) == 0:
++            return may_i
++        baseline_ev = self._evaluate_hand_state(hand, view, view.player_idx)
++        for s, r in self._candidate_cards(view):
++            may_i[s, r] = self._may_i_worth(view, hand, s, r, baseline_ev)
++        return may_i
++
++    def _may_i_worth(self, view, hand_tensor, suit, rank, baseline_ev):
++        """
++        The May-I rule: call if the hand with the card, plus one extra turn's chances
++        for the May-I's blind stock card, is worth more than the hand as it is, after
++        the blind card's cost. The blind penalty card stays in hand unless we go out,
++        and like the rest of our hand it is weighed against each opponent.
++        """
++        player_idx = view.player_idx
++        hypo_tensor = hand_tensor.copy()
++        add_card(hypo_tensor, suit, rank)
++        with_card = self._outlook(hypo_tensor, view, player_idx, extra_turns=1)
++        stock_pts = self._get_expected_stock_value(view, hand_tensor, player_idx)
++        ev_cost_of_blind_card = (self.risk_weight * (view.num_players - 1) * stock_pts
++                                 * (1.0 - with_card['p_out']))
++        return with_card['ev'] - ev_cost_of_blind_card > baseline_ev
++
+     def _allocate_seeds(self, hand_tensor, req_sets, req_runs, view, extra_turns=0):
+         """
+         The work behind _find_best_seed_allocation: p_win by the availability model
+@@ -1009,10 +1057,11 @@ class ProbabilisticAgent(HeuristicAgent):
+                 for pos in seed['missing_ranks']:
+                     wanted[seed['suit'], pos % 13] = 1
+         # Only cards this hand still wants (the mask is judged for the view's hand)
+-        take = self._take_mask(view)
++        take, may_i = self._own_rules(view)
+         model = Availability(view, self._view_facts(view)['belief'], hand_tensor, wanted,
+                              extra_turns=extra_turns,
+-                             take=None if take is None else take * wanted)
++                             take=None if take is None else take * wanted,
++                             may_i=None if may_i is None else may_i * wanted)
+ 
+         averages_seen = {}  # the same seed comes up again on each pass
+ 
+@@ -1240,27 +1289,11 @@ class ProbabilisticAgent(HeuristicAgent):
+             # player_idx is the player being offered the May-I
+             hand_tensor = view.me.private_hand
+ 
+-            # 1. Baseline: the hand as it is
++            # Baseline: the hand as it is
+             baseline_ev = self._evaluate_hand_state(hand_tensor, view, player_idx,
+                                                     extra_turns=0)
+-
+-            hypo_tensor = hand_tensor.copy()
+-            suit, rank = int(discard_top.suit), int(discard_top.rank)
+-            add_card(hypo_tensor, suit, rank)
+-
+-            # 2. Pickup: the hand with the card, plus one extra turn's chances for the
+-            # May-I's blind stock card
+-            with_card = self._outlook(hypo_tensor, view, player_idx, extra_turns=1)
+-            pickup_ev = with_card['ev']
+-
+-            # The blind penalty card stays in hand unless we go out, and like the rest
+-            # of our hand it is weighed against each opponent.
+-            stock_pts = self._get_expected_stock_value(view, hand_tensor, player_idx)
+-            ev_cost_of_blind_card = (self.risk_weight * (view.num_players - 1) * stock_pts
+-                                     * (1.0 - with_card['p_out']))
+-
+-            # 3. Call if the extra card is worth more than the blind stock card costs
+-            if (pickup_ev - ev_cost_of_blind_card) > baseline_ev:
++            if self._may_i_worth(view, hand_tensor, int(discard_top.suit),
++                                 int(discard_top.rank), baseline_ev):
+                 return CallMayI()
+             return Pass()
+ 
+diff --git a/availability.py b/availability.py
+index 2db6bb6..a619c13 100644
+--- a/availability.py
++++ b/availability.py
+@@ -56,7 +56,7 @@ class Availability:
+     turns (`have_one[s, r, k]`), and of getting enough copies of a rank for a set.
+     """
+ 
+-    def __init__(self, view, belief, hand, wanted, extra_turns=0, take=None):
++    def __init__(self, view, belief, hand, wanted, extra_turns=0, take=None, may_i=None):
+         """
+         view: the player's PlayerView; belief: its BeliefState; hand: the 4 x 14
+         hand being evaluated (it may differ from the real hand); wanted: a 4 x 13
+@@ -65,6 +65,9 @@ class Availability:
+         take: a 4 x 13 mask of the cards the player would take from the upstream
+         player instead of drawing from the stock. Without it, the player is taken
+         to take any wanted card, which overstates its pickups about threefold.
++        may_i: a 4 x 13 mask of the cards the player would call a May-I for. Without
++        it, the player is taken to call for any wanted card offered, about four
++        times its real calls.
+         """
+         params = load_params()
+         n = view.num_players
+@@ -128,7 +131,8 @@ class Availability:
+                         reach *= 1.0 - belief.may_i_chance(m, beta)
+                     m = (m + 1) % n
+                 q_may += discard_chance(j) * reach
+-        calls_per_turn = float((q_may * wanted).sum())
++        q_called = q_may * (wanted if may_i is None else may_i)
++        calls_per_turn = float(q_called.sum())
+ 
+         # Expected copies of each card arriving within k turns. May-I chances (a
+         # discard and a blind stock card per call) stop once the May-Is run out.
+@@ -136,13 +140,13 @@ class Availability:
+             may_scale = np.minimum(ks * calls_per_turn, may_is_left) / calls_per_turn
+         else:
+             may_scale = np.zeros_like(ks)
+-        q_may_total = q_may * wanted + calls_per_turn * stock_draw
++        q_may_total = q_called + calls_per_turn * stock_draw
+         arrivals = (per_turn[:, :, None] * ks[None, None, :]
+                     + q_may_total[:, :, None] * may_scale[None, None, :])
+         self.arrivals = np.where(self.copies[:, :, None] > 0, arrivals, 0.0)
+         # Per-turn chances by route (for diagnostics): the upstream discard, a stock
+         # draw, a May-I discard and a May-I's stock card; May-I routes scale by may_scale
+-        self.routes = {'upstream discard': q_take, 'stock': q_stock, 'May-I discard': q_may * wanted,
++        self.routes = {'upstream discard': q_take, 'stock': q_stock, 'May-I discard': q_called,
+                        'May-I stock card': calls_per_turn * stock_draw}
+         self.may_scale = may_scale
+         self.have_one = 1.0 - np.exp(-self.arrivals)
