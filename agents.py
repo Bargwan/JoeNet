@@ -75,9 +75,16 @@ class HeuristicAgent(Agent):
     no expected-value logic of its own (e.g. placing Key Cards on the table).
     """
 
-    def __init__(self, random_seed=None):
+    def __init__(self, random_seed=None, hold_back=0.0):
+        """
+        hold_back: the chance, drawn afresh each round, that the agent sits on a
+        complete objective rather than going down, hoping to go down and out in one
+        turn and catch the table with full hands (see _holding_back). 0: it never does.
+        """
         self.rng = random.Random(random_seed)
         self._taken_this_turn = None  # the card taken from the discard pile this turn
+        self.hold_back = hold_back
+        self._hold = None  # this round's hold-back plan (see _holding_back)
 
     def select_action(self, state_id, view, legal):
         """
@@ -148,6 +155,8 @@ class HeuristicAgent(Agent):
 
         # --- Phase: GO DOWN DECISION ---
         elif state_id == 'go_down_decision':
+            if any(isinstance(a, GoDown) for a in legal) and self._holding_back(view, player_idx):
+                return Wait()
             if any(isinstance(a, GoDown) for a in legal):
                 # Go down if it leaves 5 or fewer cards that can't be placed
                 if self._calculate_projected_deadwood(view, player_idx) <= 5:
@@ -179,6 +188,41 @@ class HeuristicAgent(Agent):
 
         # --- FALLBACK ---
         return self.rng.choice(legal)
+
+    def _holding_back(self, view, player_idx):
+        """
+        Whether to sit on the complete objective this turn instead of going down: a
+        bluff, played as a mixed strategy so that it can't be read. Each round the
+        agent holds back with chance `hold_back`, and if it does, it also draws how
+        long it will wait (2-6 circuits from first holding the objective) and how
+        near to going out a down opponent may get (2-5 cards) before it gives up
+        and goes down. It always goes down once it can go out at once (at most one
+        card left after laying and placing, to discard).
+        """
+        if self.hold_back <= 0.0:
+            return False
+        round_idx = view.current_round_idx
+        if self._hold is None or self._hold['round'] != round_idx:
+            self._hold = {'round': round_idx,
+                          'holding': self.rng.random() < self.hold_back,
+                          'patience': self.rng.randint(2, 6),
+                          'threat': self.rng.randint(2, 5),
+                          'since': None}
+        hold = self._hold
+        if not hold['holding']:
+            return False
+        if hold['since'] is None:
+            hold['since'] = view.current_circuit
+        if self._calculate_projected_deadwood(view, player_idx) <= 1:
+            return False  # down and out in one turn: the moment it was waiting for
+        if view.current_circuit - hold['since'] >= hold['patience']:
+            hold['holding'] = False
+            return False
+        for i, p in enumerate(view.players):
+            if i != player_idx and p.is_down and p.hand_size <= hold['threat']:
+                hold['holding'] = False
+                return False
+        return True
 
     def _choose_go_down(self, view, player_idx, legal):
         """
@@ -453,7 +497,8 @@ class ProbabilisticAgent(HeuristicAgent):
     """
 
     def __init__(self, random_seed=None, risk_weight=1.0, objective_first=False,
-                 pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.065, survival_weight=1.0):
+                 pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.065, survival_weight=1.0,
+                 hold_back=0.0):
         """
         p_win (the chance of completing the objective) comes from the availability
         model (availability.py): every route a card can arrive by, how long the
@@ -469,8 +514,10 @@ class ProbabilisticAgent(HeuristicAgent):
         pickup_ratio / may_i_ratio (objective_first only): take the discard, or call
         a May-I, when it multiplies the chance of completing the objective by more
         than this.
+        hold_back: the chance each round of holding back from going down (see
+        HeuristicAgent).
         """
-        super().__init__(random_seed)
+        super().__init__(random_seed, hold_back)
         self.risk_weight = risk_weight
         self.objective_first = objective_first
         self.pickup_ratio = pickup_ratio
@@ -1268,6 +1315,8 @@ class ProbabilisticAgent(HeuristicAgent):
         # 4. GO DOWN DECISION (The Tactical Sandbag)
         # ==========================================
         elif state_id == 'go_down_decision':
+            if any(isinstance(a, GoDown) for a in legal) and self._holding_back(view, player_idx):
+                return Wait()
             if any(isinstance(a, GoDown) for a in legal):
 
                 # Both options are scored after this turn's best discard, as in the

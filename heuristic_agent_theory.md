@@ -51,6 +51,7 @@ A card is useful if:
 2. Otherwise go down with probability
 $$\max\Big(0.5,\ \frac{\text{circuit}}{8 + \text{round index}},\ \max_{\text{down opponents}} (1 - 0.1 \times \text{cards held})\Big), \text{ capped at } 1$$
    so it is at least a coin flip, rises as the round drags on, and rises sharply once a down opponent is close to going out.
+   **Holding back** (`hold_back`, default 0; the ProbabilisticAgent has it too, ahead of its own go-down choice). A bluff, played as a mixed strategy so it can't be read. Each round the agent holds back with chance `hold_back`, and if so it draws a patience (2–6 circuits from first holding the objective) and a threat limit (2–5 cards). While holding back it doesn't go down unless it can go down and out at once (at most one card left after laying and placing), until its patience runs out or a down opponent holds no more than the threat limit; once it gives up, it decides as usual. Holding back keeps a player who waits to go down and out in one turn from being safe, since anyone with a full hand may be holding the objective already.
 3. **Which melds:** when several ways of going down are legal, it tries each on a look-ahead copy, places every Key Card, and picks the one leaving the lowest penalty points (ties at random).
 
 ### Table play

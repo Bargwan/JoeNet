@@ -640,6 +640,32 @@ class TestProbabilisticAgentMaths(unittest.TestCase):
         outlook = ProbabilisticAgent()._outlook(ctx.players[0].private_hand, PlayerView(ctx, 0), 0)
         self.assertLessEqual(outlook['p_out'], outlook['p_win'])
 
+    def test_holding_back_waits_until_it_can_go_out_or_must_go_down(self):
+        from types import SimpleNamespace
+        agent = HeuristicAgent(random_seed=1, hold_back=1.0)       # holds back every round
+        deadwood = {'n': 4}
+        agent._calculate_projected_deadwood = lambda view, idx: deadwood['n']
+        me = SimpleNamespace(is_down=False, hand_size=11)
+        other = SimpleNamespace(is_down=False, hand_size=11)
+        view = SimpleNamespace(current_round_idx=0, current_circuit=3, players=[me, other])
+        self.assertTrue(agent._holding_back(view, 0))
+        patience, threat = agent._hold['patience'], agent._hold['threat']
+        self.assertTrue(2 <= patience <= 6 and 2 <= threat <= 5)
+        deadwood['n'] = 1                                          # it can go out now
+        self.assertFalse(agent._holding_back(view, 0))
+        deadwood['n'] = 4
+        other.is_down, other.hand_size = True, threat              # a down player near out
+        self.assertFalse(agent._holding_back(view, 0))
+        self.assertFalse(agent._holding_back(view, 0))             # and it stays given up
+        # A new round draws afresh; it gives up once its patience runs out.
+        other.is_down = False
+        view.current_round_idx = 1
+        self.assertTrue(agent._holding_back(view, 0))
+        view.current_circuit += agent._hold['patience']
+        self.assertFalse(agent._holding_back(view, 0))
+        # Without hold_back it never holds back.
+        self.assertFalse(HeuristicAgent(random_seed=1)._holding_back(view, 0))
+
     def test_an_ace_is_next_to_both_the_two_and_the_king(self):
         from agents import _run_distance
         self.assertEqual(_run_distance(Rank.ACE, Rank.KING), 1)
