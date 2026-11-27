@@ -51,7 +51,22 @@ A card is useful if:
 2. Otherwise go down with probability
 $$\max\Big(0.5,\ \frac{\text{circuit}}{8 + \text{round index}},\ \max_{\text{down opponents}} (1 - 0.1 \times \text{cards held})\Big), \text{ capped at } 1$$
    so it is at least a coin flip, rises as the round drags on, and rises sharply once a down opponent is close to going out.
-   **Holding back** (`hold_back`, default 0; the ProbabilisticAgent has it too, ahead of its own go-down choice). A bluff, played as a mixed strategy so it can't be read. Each round the agent holds back with chance `hold_back`, and if so it draws a patience (2–6 circuits from first holding the objective) and a threat limit (2–5 cards). While holding back it doesn't go down unless it can go down and out at once (at most one card left after laying and placing), until its patience runs out or a down opponent holds no more than the threat limit; once it gives up, it decides as usual. Holding back keeps a player who waits to go down and out in one turn from being safe, since anyone with a full hand may be holding the objective already.
+   **Holding back** (`hold_back`, default 0; the ProbabilisticAgent has it too, ahead of its own go-down choice). A bluff, played as a mixed strategy so it can't be read. Each round the agent holds back with chance `hold_back`, and if so it draws a patience (2–6 circuits from first holding the objective) and a threat limit (2–5 cards). While holding back it doesn't go down unless it can go down and out at once (at most one card left after laying and placing), until its patience runs out or a down opponent holds no more than the threat limit; once it gives up, it decides as usual. Holding back keeps a player who waits to go down and out in one turn from being safe, since anyone with a full hand may be holding the objective already. `hold_back` is one chance for every round or a sequence of one per round.
+
+   **What it costs, round by round** (4,000 matched deals, seat 0 holding back every round against three `HeuristicAgent`s; points per round relative to the table, against never holding; positive is worse):
+
+   | Wait | [3,3] | [3,4] | [4,4] | [3,3,3] | [3,3,4] | [3,4,4] | [4,4,4] |
+   | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+   | 1 circuit | 0.0 | +0.2 | +1.1 | +2.7 | +0.9 | +1.0 | +4.6 |
+   | 2 | 0.0 | +0.8 | +2.2 | +4.5 | +2.1 | +2.6 | +6.1 |
+   | 3 | +0.1 | +0.8 | +3.7 | +6.2 | +1.8 | +3.7 | +7.7 |
+   | 4 | +0.3 | +1.8 | +4.4 | +7.1 | +2.0 | +5.4 | +8.5 |
+   | 2–6 (adopted) | +0.4 | +1.1 | +4.6 | +6.5 | +1.8 | +4.1 | +8.4 |
+   | ± | 0.2 | 0.6 | 0.8 | 1.0 | 1.2 | 1.3 | 1.4 |
+
+   The `ProbabilisticAgent` (600 deals, 2–6 circuits) *gains* in [3,3] (−1.7 ± 0.4, round wins 142 → 181) and loses 1.6–4.0 elsewhere. A wait rarely ends in going down and out (1–8% of held rounds). Most end when patience runs out or a down opponent nears going out, and the agent then goes down late: in [3,3] that costs nothing, while in the runs rounds it loses round wins ([4,4,4]: 52% → 37%). Being caught holding the whole hand is rare but costs about 100 points relative to the table; it is commonest in [4,4,4] (11% of held rounds) and [3,3,3] (7%), where it makes up most of the cost.
+
+   **Exploitability.** A `HeuristicAgent` that waits like a person (sitting on its objective while no opponent is down, going down once one is or once it can go down and out) loses 17.7 ± 2.2 points per game against agents that never hold back, so their predictability is not a profitable exploit at this level of play. Holding back still deters it: the waiter's loss rises to 28.3 at `hold_back` 0.3, 32.8 at 0.6 and 52.3 at 1.0.
 3. **Which melds:** when several ways of going down are legal, it tries each on a look-ahead copy, places every Key Card, and picks the one leaving the lowest penalty points (ties at random).
 
 ### Table play

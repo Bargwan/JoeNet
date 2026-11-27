@@ -666,6 +666,18 @@ class TestProbabilisticAgentMaths(unittest.TestCase):
         # Without hold_back it never holds back.
         self.assertFalse(HeuristicAgent(random_seed=1)._holding_back(view, 0))
 
+    def test_hold_back_can_be_set_round_by_round(self):
+        from types import SimpleNamespace
+        agent = HeuristicAgent(random_seed=1, hold_back=(1.0, 0.0))  # [3,3] only
+        agent._calculate_projected_deadwood = lambda view, idx: 4
+        players = [SimpleNamespace(is_down=False, hand_size=11)] * 2
+        view = SimpleNamespace(current_round_idx=0, current_circuit=3, players=players)
+        self.assertTrue(agent._holding_back(view, 0))
+        view.current_round_idx = 1
+        self.assertFalse(agent._holding_back(view, 0))
+        view.current_round_idx = 5                                   # past the end: 0
+        self.assertFalse(agent._holding_back(view, 0))
+
     def test_an_ace_is_next_to_both_the_two_and_the_king(self):
         from agents import _run_distance
         self.assertEqual(_run_distance(Rank.ACE, Rank.KING), 1)

@@ -80,6 +80,8 @@ class HeuristicAgent(Agent):
         hold_back: the chance, drawn afresh each round, that the agent sits on a
         complete objective rather than going down, hoping to go down and out in one
         turn and catch the table with full hands (see _holding_back). 0: it never does.
+        Either one chance for every round, or a sequence with one per round (index 0
+        is [3,3]); rounds past its end use 0.
         """
         self.rng = random.Random(random_seed)
         self._taken_this_turn = None  # the card taken from the discard pile this turn
@@ -199,12 +201,13 @@ class HeuristicAgent(Agent):
         and goes down. It always goes down once it can go out at once (at most one
         card left after laying and placing, to discard).
         """
-        if self.hold_back <= 0.0:
-            return False
         round_idx = view.current_round_idx
+        chance = self._hold_back_chance(round_idx)
+        if chance <= 0.0:
+            return False
         if self._hold is None or self._hold['round'] != round_idx:
             self._hold = {'round': round_idx,
-                          'holding': self.rng.random() < self.hold_back,
+                          'holding': self.rng.random() < chance,
                           'patience': self.rng.randint(2, 6),
                           'threat': self.rng.randint(2, 5),
                           'since': None}
@@ -223,6 +226,12 @@ class HeuristicAgent(Agent):
                 hold['holding'] = False
                 return False
         return True
+
+    def _hold_back_chance(self, round_idx):
+        """This round's chance of holding back (hold_back is one chance, or one per round)."""
+        if isinstance(self.hold_back, (int, float)):
+            return float(self.hold_back)
+        return float(self.hold_back[round_idx]) if round_idx < len(self.hold_back) else 0.0
 
     def _choose_go_down(self, view, player_idx, legal):
         """
