@@ -18,7 +18,7 @@ Like every agent, it sees only a `PlayerView`: its own hand plus public informat
 | `_meld_level(card)` | How close the card is to its nearest meld that can still be finished (see Discard). |
 | `_live_cards()` | Copies of each card not visibly gone (on the table or in the hand). |
 | `_choose_discard()` | The discard decision tree (Section 2); `_discard_options()` lists the cards it would pick between. |
-| `_calculate_projected_deadwood()` | How many cards (not points) would stay in hand after going down and placing every Key Card. |
+| `_cards_left_on_going_down()` | How many cards (not points) would stay in hand after going down (the best of its ways to) and placing every card that then fits, its own new melds included. |
 | `_choose_go_down(options)` | Which legal way of going down leaves the fewest penalty points. |
 
 "Needs sets" means the objective includes sets and the hand doesn't hold them yet; likewise "needs runs".
@@ -51,9 +51,30 @@ A card is useful if:
 2. Otherwise go down with probability
 $$\max\Big(0.5,\ \frac{\text{circuit}}{8 + \text{round index}},\ \max_{\text{down opponents}} (1 - 0.1 \times \text{cards held})\Big), \text{ capped at } 1$$
    so it is at least a coin flip, rises as the round drags on, and rises sharply once a down opponent is close to going out.
-   **Holding back** (`hold_back`, default 0; the ProbabilisticAgent has it too, ahead of its own go-down choice). A bluff, played as a mixed strategy so it can't be read. Each round the agent holds back with chance `hold_back`, and if so it draws a patience (2–6 circuits from first holding the objective) and a threat limit (2–5 cards). While holding back it doesn't go down unless it can go down and out at once (at most one card left after laying and placing), until its patience runs out or a down opponent holds no more than the threat limit; once it gives up, it decides as usual. Holding back keeps a player who waits to go down and out in one turn from being safe, since anyone with a full hand may be holding the objective already. `hold_back` is one chance for every round or a sequence of one per round.
+   **Holding back** (`hold_back`, default 0; the ProbabilisticAgent has it too, ahead of its own go-down choice). A bluff, played as a mixed strategy so it can't be read. Each round the agent holds back with chance `hold_back` (one chance for every round, or a sequence of one per round), and if so it draws how long it will wait: `hold_lull` circuits while no opponent is down (default 6–12), then `hold_wait` more once one is (default 1–3), giving up early if a down opponent holds `hold_threat` cards or fewer (default 2–3). The wait is timed from the first opponent going down because their melds are where its spare cards can go: with nobody down, only its own melds can take them. It goes down the moment it can go down and out (at most one card left after laying its melds and placing every card that then fits, *its own new melds included*). While holding, the `HeuristicAgent` discards the card that leaves the fewest cards after going down, highest penalty first. (The ProbabilisticAgent keeps its own discard.) Once it gives up, it decides as usual. Holding back keeps a player who waits to go down and out in one turn from being safe, since anyone with a full hand may be holding the objective already.
 
-   **What it costs, round by round** (4,000 matched deals, seat 0 holding back every round against three `HeuristicAgent`s; points per round relative to the table, against never holding; positive is worse):
+   **Tuning it for a felt threat** (2,000 games, three `HeuristicAgent`s of one temperament against a stand-in that never holds; "one-turn" is the share of rounds a bot goes down and out in one turn; cost is the bots' points per round relative to the stand-in, against nobody holding, positive worse, about ±0.5 in the 2-meld rounds and ±1 in the 3-meld ones). JoeGame's temperaments: *steady* is `hold_back` (0.6, 0.3, 0.15, 0.1, 0.2, 0.15, 0.1) with the defaults; *patient* is (1.0, 0.6, 0.3, 0.2, 0.4, 0.3, 0.2), `hold_wait` 4–8 and `hold_threat` 1–3; *mixed* draws hasty (never holds), steady or patient for each bot.
+
+   | Bots | | [3,3] | [3,4] | [4,4] | [3,3,3] | [3,3,4] | [3,4,4] | [4,4,4] |
+   | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+   | never hold | one-turn | 2% | 2% | 10% | 23% | 7% | 13% | 30% |
+   | the old rule (2–6 circuits from holding) | one-turn | 5% | 2% | 10% | 25% | 8% | 13% | 31% |
+   | | cost | +0.5 | −0.4 | +0.9 | +0.2 | −0.1 | +1.8 | +2.8 |
+   | steady | one-turn | 7% | 3% | 11% | 27% | 11% | 17% | 32% |
+   | | cost | −0.9 | −1.1 | +1.1 | −0.6 | −0.9 | +2.0 | +2.5 |
+   | patient | one-turn | 30% | 15% | 17% | 34% | 24% | 24% | 35% |
+   | | cost | +1.7 | +3.1 | +2.8 | +1.8 | +2.3 | +4.7 | +4.5 |
+   | mixed | one-turn | 18% | 8% | 12% | 29% | 15% | 17% | 32% |
+   | | cost | −0.2 | −0.7 | +1.4 | +0.5 | +1.0 | +1.9 | +1.9 |
+
+   (The old rule's row was measured before every agent's own-meld counting below; the others after.) Three patient `ProbabilisticAgent`s (600 games, same measure; they keep their own discard): one-turn 43%, 17%, 9%, 29%, 36%, 28%, 23% (against 1%, 2%, 2%, 14%, 17%, 18%, 16% never holding), at a cost of +3.1, +7.3, +4.1, +2.5, +6.2, +4.5, +2.5 (± 1.1–1.5), while the stand-in loses 9 points a round to them in [3,3].
+
+   **Its own new melds count, always.** Whether going down leaves 5 or fewer cards (the go-down rule above) counts every card that will fit once it is down, its own new melds included, and with the objective in hand but not down it discards towards going out (_objective_discard), holding back or not. Before, a fourth King beside its own King set counted as deadwood and was the first card thrown. For an agent that doesn't hold back this changes little (−0.6 ± 5.3 points per game, 2,000 matched games against three `HeuristicAgent`s): the situation arises only between completing the objective and going down, which is where holding back spends its time.
+
+   Longer waits alone could not get there: under the old rule, waiting as long as it took got [3,3] to 25% at most, with rounds dragging to 80–95 turns, because when every bot holds there is no table for spare cards. Counting its own new melds, discarding towards going out and timing the wait from the first opponent down are what reach 30%. Patient bots pay for the threat, but in [3,3] they cost the stand-in 4 points a round, by catching it with its cards.
+
+   **The old rule, for the record** (patience 2–6 circuits from first holding the objective, threat 2–5 cards; it counted only cards that fit melds already on the table).
+   What it cost, round by round (4,000 matched deals, seat 0 holding back every round against three `HeuristicAgent`s; points per round relative to the table, against never holding; positive is worse):
 
    | Wait | [3,3] | [3,4] | [4,4] | [3,3,3] | [3,3,4] | [3,4,4] | [4,4,4] |
    | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -66,7 +87,7 @@ $$\max\Big(0.5,\ \frac{\text{circuit}}{8 + \text{round index}},\ \max_{\text{dow
 
    The `ProbabilisticAgent` (600 deals, 2–6 circuits) *gains* in [3,3] (−1.7 ± 0.4, round wins 142 → 181) and loses 1.6–4.0 elsewhere. A wait rarely ends in going down and out (1–8% of held rounds). Most end when patience runs out or a down opponent nears going out, and the agent then goes down late: in [3,3] that costs nothing, while in the runs rounds it loses round wins ([4,4,4]: 52% → 37%). Being caught holding the whole hand is rare but costs about 100 points relative to the table; it is commonest in [4,4,4] (11% of held rounds) and [3,3,3] (7%), where it makes up most of the cost.
 
-   **Exploitability.** A `HeuristicAgent` that waits like a person (sitting on its objective while no opponent is down, going down once one is or once it can go down and out) loses 17.7 ± 2.2 points per game against agents that never hold back, so their predictability is not a profitable exploit at this level of play. Holding back still deters it: the waiter's loss rises to 28.3 at `hold_back` 0.3, 32.8 at 0.6 and 52.3 at 1.0.
+   **Exploitability** (under the old rule). A `HeuristicAgent` that waits like a person (sitting on its objective while no opponent is down, going down once one is or once it can go down and out) loses 17.7 ± 2.2 points per game against agents that never hold back, so their predictability is not a profitable exploit at this level of play. Holding back still deters it: the waiter's loss rises to 28.3 at `hold_back` 0.3, 32.8 at 0.6 and 52.3 at 1.0.
 3. **Which melds:** when several ways of going down are legal, it tries each on a look-ahead copy, places every Key Card, and picks the one leaving the lowest penalty points (ties at random).
 
 ### Table play
@@ -79,11 +100,10 @@ Place every Key Card, one per decision. Prefer runs (a random run end) over sets
 flowchart TD
     A{"Down already?"}
     A -- yes --> A1["Discard the highest-penalty card<br/>(every Key Card was placed during table play)"]
-    A -- no --> B["Set aside cards that would break<br/>a completed meld of the objective"]
-    B --> C{"Holding the whole objective?"}
-    C -- yes --> C1["Set aside Key Cards"]
-    C1 --> C2["Discard the highest-penalty remaining card"]
-    C -- no --> D{"Only runs still needed,<br/>and holding a duplicate?"}
+    A -- no --> C{"Holding the whole objective?"}
+    C -- yes --> C1["Discard the card that leaves the fewest cards<br/>after going down and placing every card that fits,<br/>its own new melds included"]
+    C -- no --> B["Set aside cards that would break<br/>a completed meld of the objective"]
+    B --> D{"Only runs still needed,<br/>and holding a duplicate?"}
     D -- yes --> D1["Discard a duplicate<br/>(the highest-penalty one)"]
     D -- no --> E{"Meld level of each card"}
     E --> E1["Discard from the lowest level:<br/>1. isolated<br/>2. run needing 2 more<br/>3. set needing 1 more<br/>4. run needing 1 more"]
@@ -99,8 +119,9 @@ flowchart TD
   A card in no such meld is **isolated**. At the same distance, a run is kept ahead of a set.
 * **Only melds that can still be finished count:** every missing card must have a **live** copy, i.e. one not on the table or in the agent's own hand (`_live_cards`). This is only what a player can see at a glance: like a person, the agent doesn't remember buried discards or what opponents picked up.
 * **Example of "completed meld":** with [3,3,4] and one set held, that set is protected while the rest is built.
+* **Holding the whole objective** (`_objective_discard`): each card is tried out on a look-ahead copy (going down every way, then placing), so a card that would go on its own new meld, like a fourth King beside its King set, is kept, and so is the objective.
 
-In code, each card gets a priority (protected, Key Card, not a duplicate, meld level, −penalty). These are compared in that order; the cards with the lowest priority are the candidates (`_discard_options`), and one is picked at random.
+Otherwise, in code, each card gets a priority (protected, Key Card, not a duplicate, meld level, −penalty). These are compared in that order; the cards with the lowest priority are the candidates (`_discard_options`), and one is picked at random.
 
 **Notes:**
 * Key Cards play no part while building, so the agent may discard a duplicate that a down opponent can pick up and place.

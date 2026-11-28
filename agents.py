@@ -27,7 +27,7 @@ from availability import (Availability, down_opponent_threat, load_params, open_
                           poisson_at_least)
 from belief_state import BeliefState
 from cards import Card, Rank, Suit
-from melds import find_melds, remove_meld
+from melds import find_all_melds, find_melds
 from player_view import PlayerView
 from tensors import add_card, faces, remove_card
 
@@ -75,17 +75,26 @@ class HeuristicAgent(Agent):
     no expected-value logic of its own (e.g. placing Key Cards on the table).
     """
 
-    def __init__(self, random_seed=None, hold_back=0.0):
+    def __init__(self, random_seed=None, hold_back=0.0, hold_lull=(6, 12), hold_wait=(1, 3),
+                 hold_threat=(2, 3)):
         """
         hold_back: the chance, drawn afresh each round, that the agent sits on a
         complete objective rather than going down, hoping to go down and out in one
         turn and catch the table with full hands (see _holding_back). 0: it never does.
         Either one chance for every round, or a sequence with one per round (index 0
         is [3,3]); rounds past its end use 0.
+        How long a hold lasts, each a (fewest, most) range of circuits or cards that
+        a holding round draws from:
+        hold_lull: circuits it waits while no opponent is down.
+        hold_wait: circuits it waits once an opponent is down (there is then a table
+          to lay its spare cards on).
+        hold_threat: it gives up as soon as a down opponent has this many cards or
+          fewer.
         """
         self.rng = random.Random(random_seed)
         self._taken_this_turn = None  # the card taken from the discard pile this turn
         self.hold_back = hold_back
+        self.hold_lull, self.hold_wait, self.hold_threat = hold_lull, hold_wait, hold_threat
         self._hold = None  # this round's hold-back plan (see _holding_back)
 
     def select_action(self, state_id, view, legal):
@@ -161,7 +170,7 @@ class HeuristicAgent(Agent):
                 return Wait()
             if any(isinstance(a, GoDown) for a in legal):
                 # Go down if it leaves 5 or fewer cards that can't be placed
-                if self._calculate_projected_deadwood(view, player_idx) <= 5:
+                if self._cards_left_on_going_down(view, player_idx) <= 5:
                     return self._choose_go_down(view, player_idx, legal)
 
                 # Otherwise apply patience pressure
@@ -196,10 +205,12 @@ class HeuristicAgent(Agent):
         Whether to sit on the complete objective this turn instead of going down: a
         bluff, played as a mixed strategy so that it can't be read. Each round the
         agent holds back with chance `hold_back`, and if it does, it also draws how
-        long it will wait (2-6 circuits from first holding the objective) and how
-        near to going out a down opponent may get (2-5 cards) before it gives up
-        and goes down. It always goes down once it can go out at once (at most one
-        card left after laying and placing, to discard).
+        long it will wait: hold_lull circuits while nobody else is down, then
+        hold_wait more once someone is (their melds are where its spare cards can
+        go), giving up early if a down opponent gets to hold_threat cards. It goes
+        down the moment it can go out at once (at most one card left, to discard,
+        after laying its melds and placing every card that then fits, its own new
+        melds included). While it holds, it discards towards that (_objective_discard).
         """
         round_idx = view.current_round_idx
         chance = self._hold_back_chance(round_idx)
@@ -208,24 +219,72 @@ class HeuristicAgent(Agent):
         if self._hold is None or self._hold['round'] != round_idx:
             self._hold = {'round': round_idx,
                           'holding': self.rng.random() < chance,
-                          'patience': self.rng.randint(2, 6),
-                          'threat': self.rng.randint(2, 5),
-                          'since': None}
+                          'lull': self.rng.randint(*self.hold_lull),
+                          'wait': self.rng.randint(*self.hold_wait),
+                          'threat': self.rng.randint(*self.hold_threat),
+                          'since': None, 'down_since': None}
         hold = self._hold
         if not hold['holding']:
             return False
+        now = view.current_circuit
         if hold['since'] is None:
-            hold['since'] = view.current_circuit
-        if self._calculate_projected_deadwood(view, player_idx) <= 1:
+            hold['since'] = now
+        if self._cards_left_on_going_down(view, player_idx) <= 1:
             return False  # down and out in one turn: the moment it was waiting for
-        if view.current_circuit - hold['since'] >= hold['patience']:
+        down = [p for i, p in enumerate(view.players) if i != player_idx and p.is_down]
+        if down and hold['down_since'] is None:
+            hold['down_since'] = now
+        if any(p.hand_size <= hold['threat'] for p in down) \
+                or (hold['down_since'] is None and now - hold['since'] >= hold['lull']) \
+                or (hold['down_since'] is not None and now - hold['down_since'] >= hold['wait']):
             hold['holding'] = False
             return False
-        for i, p in enumerate(view.players):
-            if i != player_idx and p.is_down and p.hand_size <= hold['threat']:
-                hold['holding'] = False
-                return False
         return True
+
+    def _cards_left_on_going_down(self, view, player_idx, without=None):
+        """
+        The fewest cards left in hand after going down (with any melds meeting the
+        objective) and placing every card that then fits, own new melds included;
+        `without`: as if that card ((suit, rank)) were not in hand. len(hand) + 1 if
+        the objective isn't met.
+        """
+        hand = view.me.private_hand.copy()
+        if without is not None:
+            remove_card(hand, *without)
+        req_sets, req_runs = view.objective
+        best = len(view.me.hand_list) + 1
+        for melds in find_all_melds(hand, req_sets, req_runs)[:6]:
+            future = view.lookahead()
+            if without is not None:
+                future.players[player_idx].remove_card(*without)
+            future.go_down(player_idx, list(melds))
+            future._place_key_cards(player_idx)
+            best = min(best, future.players[player_idx].hand_size)
+        return best
+
+    def _objective_discard(self, view, player_idx):
+        """
+        Holding the objective but not down: the card whose discard leaves the fewest
+        cards after going down (_cards_left_on_going_down), so the hand works towards
+        going out at once (keeping a card that will go on its own new meld); the
+        highest penalty among those, then at random. Never the card just
+        taken from the discard pile (unless another copy is held).
+        """
+        hand = view.me.hand_list
+        taken = self._taken_this_turn
+        scored = {}
+        for card in hand:
+            key = (int(card.suit), int(card.rank))
+            if key in scored or (card is taken and sum(
+                    (int(c.suit), int(c.rank)) == key for c in hand) == 1):
+                continue
+            scored[key] = (self._cards_left_on_going_down(view, player_idx, key),
+                           -view.config.card_penalty(card.rank))
+        if not scored:
+            return None
+        best = min(scored.values())
+        suit, rank = self.rng.choice(sorted(k for k, v in scored.items() if v == best))
+        return Discard(suit, rank)
 
     def _hold_back_chance(self, round_idx):
         """This round's chance of holding back (hold_back is one chance, or one per round)."""
@@ -305,13 +364,17 @@ class HeuristicAgent(Agent):
         The discard, by a decision tree (heuristic_agent_theory.md, Section 2):
         1. Not down: keep cards whose removal would break a completed meld of the
            objective.
-        2. Holding the objective, or down: keep Key Cards; discard the rest.
+        2. Holding the objective but not down: _objective_discard. Down: keep Key
+           Cards; discard the rest.
         3. Still building: discard a duplicate first when only runs are still
            needed; otherwise a card at the lowest meld level (_meld_level).
         Among the cards left, the highest-penalty one goes; if several share that
         penalty, one is picked at random. The card taken from the discard pile this
         turn is never discarded (unless it is the only card).
         """
+        if not view.me.is_down and view.check_hand_objective(player_idx) \
+                and (best := self._objective_discard(view, player_idx)):
+            return best
         discard = self.rng.choice(self._discard_options(
             view, view.me.hand_list, view.me.private_hand, exclude=self._taken_this_turn))
         return Discard(discard.suit, discard.rank)
@@ -403,31 +466,6 @@ class HeuristicAgent(Agent):
                     best = max(best, (-(4 - distinct), 1))
         return best
 
-    def _calculate_projected_deadwood(self, view, player_idx):
-        """
-        Number of cards (not points) that would stay in hand after going down
-        with the first valid melds and placing every Key Card. If the objective
-        isn't met, the whole hand.
-        """
-        player = view.me
-        req_sets, req_runs = view.config.objective_map[view.current_round_idx]
-
-        melds = find_melds(player.private_hand, req_sets, req_runs)
-        if melds is None:
-            return len(player.hand_list)
-
-        # Cards left after laying the melds, minus any that could go on the table.
-        remaining = player.private_hand
-        for meld in melds:
-            remaining = remove_meld(remaining, meld)
-
-        remaining_count = 0
-        for suit in range(4):
-            for rank in range(13):
-                if remaining[suit, rank] > 0 and not view.is_key_card(suit, rank):
-                    remaining_count += int(remaining[suit, rank])
-        return remaining_count
-
     def _calculate_go_down_probability(self, view, player_idx):
         """
         Chance of going down now: at least 0.5, rising with circuits played
@@ -507,7 +545,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
     def __init__(self, random_seed=None, risk_weight=1.0, objective_first=False,
                  pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.065, survival_weight=1.0,
-                 hold_back=0.0):
+                 hold_back=0.0, **hold):
         """
         p_win (the chance of completing the objective) comes from the availability
         model (availability.py): every route a card can arrive by, how long the
@@ -523,10 +561,11 @@ class ProbabilisticAgent(HeuristicAgent):
         pickup_ratio / may_i_ratio (objective_first only): take the discard, or call
         a May-I, when it multiplies the chance of completing the objective by more
         than this.
-        hold_back: the chance each round of holding back from going down (see
-        HeuristicAgent).
+        hold_back (and hold_lull / hold_wait / hold_threat in `hold`): holding back
+        from going down, as for HeuristicAgent. (Its own discard, by expected value,
+        is kept while it holds.)
         """
-        super().__init__(random_seed, hold_back)
+        super().__init__(random_seed, hold_back, **hold)
         self.risk_weight = risk_weight
         self.objective_first = objective_first
         self.pickup_ratio = pickup_ratio

@@ -642,34 +642,88 @@ class TestProbabilisticAgentMaths(unittest.TestCase):
 
     def test_holding_back_waits_until_it_can_go_out_or_must_go_down(self):
         from types import SimpleNamespace
-        agent = HeuristicAgent(random_seed=1, hold_back=1.0)       # holds back every round
-        deadwood = {'n': 4}
-        agent._calculate_projected_deadwood = lambda view, idx: deadwood['n']
+        agent = HeuristicAgent(random_seed=1, hold_back=1.0, hold_lull=(5, 5),
+                               hold_wait=(2, 2), hold_threat=(3, 3))   # holds every round
+        left = {'n': 4}
+        agent._cards_left_on_going_down = lambda view, idx: left['n']
         me = SimpleNamespace(is_down=False, hand_size=11)
         other = SimpleNamespace(is_down=False, hand_size=11)
         view = SimpleNamespace(current_round_idx=0, current_circuit=3, players=[me, other])
         self.assertTrue(agent._holding_back(view, 0))
-        patience, threat = agent._hold['patience'], agent._hold['threat']
-        self.assertTrue(2 <= patience <= 6 and 2 <= threat <= 5)
-        deadwood['n'] = 1                                          # it can go out now
+        left['n'] = 1                                              # it can go out now
         self.assertFalse(agent._holding_back(view, 0))
-        deadwood['n'] = 4
-        other.is_down, other.hand_size = True, threat              # a down player near out
+        left['n'] = 4
+        other.is_down, other.hand_size = True, 3                   # a down player near out
         self.assertFalse(agent._holding_back(view, 0))
         self.assertFalse(agent._holding_back(view, 0))             # and it stays given up
-        # A new round draws afresh; it gives up once its patience runs out.
-        other.is_down = False
+        # A new round draws afresh: with nobody down it waits out its lull...
+        other.is_down, other.hand_size = False, 11
         view.current_round_idx = 1
         self.assertTrue(agent._holding_back(view, 0))
-        view.current_circuit += agent._hold['patience']
+        view.current_circuit += 4
+        self.assertTrue(agent._holding_back(view, 0))
+        view.current_circuit += 1
+        self.assertFalse(agent._holding_back(view, 0))
+        # ...and once someone is down, its wait counts from then.
+        view.current_round_idx = 2
+        self.assertTrue(agent._holding_back(view, 0))
+        view.current_circuit += 4
+        other.is_down = True
+        self.assertTrue(agent._holding_back(view, 0))
+        view.current_circuit += 1
+        self.assertTrue(agent._holding_back(view, 0))
+        view.current_circuit += 1
         self.assertFalse(agent._holding_back(view, 0))
         # Without hold_back it never holds back.
         self.assertFalse(HeuristicAgent(random_seed=1)._holding_back(view, 0))
 
+    def test_cards_left_on_going_down_counts_its_own_new_melds(self):
+        """Three 7s and three 9s, a fourth 7 and the 10: the 7 goes on its own set, the 10 stays."""
+        ctx = ctx_with_hand([Card(s, Rank.SEVEN) for s in (Suit.SPADES, Suit.HEARTS, Suit.CLUBS,
+                                                            Suit.DIAMONDS)]
+                            + [Card(s, Rank.NINE) for s in (Suit.SPADES, Suit.HEARTS, Suit.CLUBS)]
+                            + [Card(Suit.CLUBS, Rank.TEN)])
+        view = PlayerView(ctx, 0)
+        agent = HeuristicAgent(random_seed=1)
+        self.assertEqual(agent._cards_left_on_going_down(view, 0), 1)
+        self.assertEqual(agent._cards_left_on_going_down(view, 0, (int(Suit.CLUBS), int(Rank.TEN))), 0)
+        # Without a 9 the objective is gone.
+        self.assertEqual(agent._cards_left_on_going_down(view, 0, (int(Suit.CLUBS), int(Rank.NINE))), 9)
+        # An Ace counts at both ends of a run: without it, J-Q-K-A is gone too.
+        ctx = ctx_with_hand([Card(Suit.HEARTS, r) for r in (Rank.JACK, Rank.QUEEN, Rank.KING, Rank.ACE)]
+                            + [Card(s, Rank.NINE) for s in (Suit.SPADES, Suit.HEARTS, Suit.CLUBS)],
+                            round_idx=1)
+        view = PlayerView(ctx, 0)
+        self.assertEqual(agent._cards_left_on_going_down(view, 0), 0)
+        self.assertEqual(agent._cards_left_on_going_down(view, 0, (int(Suit.HEARTS), int(Rank.ACE))), 8)
+
+    def test_with_the_objective_it_discards_towards_going_out(self):
+        """It throws the 3 that can't go anywhere, not the fourth King (more points, but it
+        goes on its own new set)."""
+        ctx = ctx_with_hand([Card(s, Rank.KING) for s in (Suit.SPADES, Suit.HEARTS, Suit.CLUBS,
+                                                           Suit.DIAMONDS)]
+                            + [Card(s, Rank.NINE) for s in (Suit.SPADES, Suit.HEARTS, Suit.CLUBS)]
+                            + [Card(Suit.CLUBS, Rank.THREE)])
+        view = PlayerView(ctx, 0)
+        self.assertEqual(HeuristicAgent(random_seed=1)._choose_discard(view, 0), Discard(Suit.CLUBS, Rank.THREE))
+
+    def test_going_down_counts_cards_for_its_own_new_melds(self):
+        """Eight 7s and three 9s: the five 7s beyond its set all go on that set once it is
+        down, so it goes down (the old count saw five cards with nowhere to go)."""
+        hand = ([Card(s, Rank.SEVEN) for s in (Suit.SPADES, Suit.HEARTS, Suit.CLUBS, Suit.DIAMONDS)] * 2
+                + [Card(s, Rank.NINE) for s in (Suit.SPADES, Suit.HEARTS, Suit.CLUBS)])
+        ctx = ctx_with_hand(hand)
+        view = PlayerView(ctx, 0)
+        agent = HeuristicAgent(random_seed=1)
+        self.assertEqual(agent._cards_left_on_going_down(view, 0), 0)
+        legal = ctx.legal_actions(0, 'go_down_decision')
+        if any(isinstance(a, GoDown) for a in legal):
+            self.assertIsInstance(agent.select_action('go_down_decision', view, legal), GoDown)
+
     def test_hold_back_can_be_set_round_by_round(self):
         from types import SimpleNamespace
         agent = HeuristicAgent(random_seed=1, hold_back=(1.0, 0.0))  # [3,3] only
-        agent._calculate_projected_deadwood = lambda view, idx: 4
+        agent._cards_left_on_going_down = lambda view, idx: 4
         players = [SimpleNamespace(is_down=False, hand_size=11)] * 2
         view = SimpleNamespace(current_round_idx=0, current_circuit=3, players=players)
         self.assertTrue(agent._holding_back(view, 0))
