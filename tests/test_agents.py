@@ -741,3 +741,44 @@ class TestProbabilisticAgentMaths(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class TestLastOneUp(unittest.TestCase):
+    """A Hard player holding the objective while every opponent is down goes down
+    within last_up_wait circuits, even when its expected value says wait (a live game
+    sat 45 circuits like that: the opponents' last cards could only go on its melds)."""
+
+    def _view(self, circuit, round_idx=1, others_down=True):
+        from types import SimpleNamespace
+        players = [SimpleNamespace(is_down=False)] + [SimpleNamespace(is_down=others_down)] * 3
+        return SimpleNamespace(current_round_idx=round_idx, current_circuit=circuit, players=players)
+
+    def test_it_waits_at_most_last_up_wait_circuits(self):
+        from agents import ProbabilisticAgent
+        agent = ProbabilisticAgent(random_seed=1)
+        self.assertFalse(agent._last_one_up(self._view(29), 0))
+        self.assertFalse(agent._last_one_up(self._view(30), 0))
+        self.assertTrue(agent._last_one_up(self._view(31), 0))
+        # A new round starts the count again; and it only counts once all are down
+        self.assertFalse(agent._last_one_up(self._view(31, round_idx=2), 0))
+        self.assertFalse(agent._last_one_up(self._view(90, round_idx=3, others_down=False), 0))
+
+    def test_it_goes_down_though_waiting_looks_better(self):
+        from agents import ProbabilisticAgent
+        from actions import GoDown
+        hand = ([Card(s, Rank.TWO) for s in (Suit.CLUBS, Suit.HEARTS, Suit.DIAMONDS)]
+                + [Card(Suit.DIAMONDS, r) for r in (Rank.SIX, Rank.SEVEN, Rank.EIGHT, Rank.NINE)]
+                + [Card(Suit.CLUBS, Rank.FOUR), Card(Suit.HEARTS, Rank.NINE)])
+        ctx = ctx_with_hand(hand, round_idx=1)
+        for p in ctx.players[1:]:
+            p.is_down = True
+        legal = ctx.legal_actions(0, 'go_down_decision')
+        self.assertTrue(any(isinstance(a, GoDown) for a in legal))
+        agent = ProbabilisticAgent(random_seed=1)
+        agent._best_discard_ev = lambda *args: 1e9          # waiting always looks better
+        choices = []
+        for circuit in (29, 30, 31):
+            ctx.turns_this_round = circuit * ctx.num_players
+            choices.append(agent.select_action('go_down_decision', PlayerView(ctx, 0), legal))
+        self.assertNotIsInstance(choices[0], GoDown)
+        self.assertNotIsInstance(choices[1], GoDown)
+        self.assertIsInstance(choices[2], GoDown)

@@ -545,7 +545,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
     def __init__(self, random_seed=None, risk_weight=1.0, objective_first=False,
                  pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.065, survival_weight=1.0,
-                 hold_back=0.0, **hold):
+                 hold_back=0.0, last_up_wait=2, **hold):
         """
         p_win (the chance of completing the objective) comes from the availability
         model (availability.py): every route a card can arrive by, how long the
@@ -564,6 +564,8 @@ class ProbabilisticAgent(HeuristicAgent):
         hold_back (and hold_lull / hold_wait / hold_threat in `hold`): holding back
         from going down, as for HeuristicAgent. (Its own discard, by expected value,
         is kept while it holds.)
+        last_up_wait: once every opponent is down, the most circuits it waits before
+        going down (see _last_one_up).
         """
         super().__init__(random_seed, hold_back, **hold)
         self.risk_weight = risk_weight
@@ -573,6 +575,24 @@ class ProbabilisticAgent(HeuristicAgent):
         self.undown_threat = undown_threat
         self._facts = None  # see _view_facts
         self.survival_weight = survival_weight
+        self.last_up_wait = last_up_wait
+        self._all_down = None  # (round, circuit) when every opponent was first seen down
+
+    def _last_one_up(self, view, player_idx):
+        """
+        Whether it has waited long enough as the only player not down. Waiting keeps
+        the table locked, and when the opponents' only remaining plays are on melds
+        it holds (or nothing can go on the table at all), the expected value says
+        wait on every turn, so the round would run on to the engine's cap: no person
+        sits on a complete objective like that. Once every opponent is down, it waits
+        at most last_up_wait more circuits.
+        """
+        if not all(p.is_down for i, p in enumerate(view.players) if i != player_idx):
+            return False
+        now = (view.current_round_idx, view.current_circuit)
+        if self._all_down is None or self._all_down[0] != now[0]:
+            self._all_down = now
+        return now[1] - self._all_down[1] >= self.last_up_wait
 
     # ==========================================
     # OBJECTIVE-FIRST MODE
@@ -1366,6 +1386,9 @@ class ProbabilisticAgent(HeuristicAgent):
             if any(isinstance(a, GoDown) for a in legal) and self._holding_back(view, player_idx):
                 return Wait()
             if any(isinstance(a, GoDown) for a in legal):
+                if self._last_one_up(view, player_idx):
+                    return self._best_go_down(view.lookahead(), player_idx,
+                                              [a for a in legal if isinstance(a, GoDown)])[1]
 
                 # Both options are scored after this turn's best discard, as in the
                 # pickup: waiting keeps the table locked, going down (in the best
