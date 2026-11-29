@@ -22,3 +22,4 @@ game state. Run from the repository root with
 | `late_ev.py`, `ev_vs_rollout.py`, `ev_vs_rollout_report.py` | The EV agents' discards against the rollout choices |
 | `shortlist.py`, `shortlist2.py` | Rollouts on the EV agent's top candidates; narrowing in stages |
 | `rollout_agent.py`, `rollout_play.py` | The rollout agent and its play test |
+| `collector.py` | Opponents' coming melds, stages A–E, and stage D from public information |

@@ -367,6 +367,31 @@ The `ProbabilisticAgent`, except that discards from circuit 6 on, while not down
 * **Worse the more often the rollouts overruled the EV method:** −4.9 ± 26.7 in games with 9 or fewer overrules, +43.8 ± 28.4 with 15 or more.
 * **The cause is untested.** Either the rollouts' continuation (a `HeuristicAgent`) clashes with the agent's real play (the EV method), or the per-decision gains don't add up over a game.
 
+### Using opponents' coming melds (stages A–E, play tests)
+A different use of awareness: not where the cards are, but which melds the opponents who aren't down will lay, since a card that fits one can be laid off once they are down. Stages A–E use the `OpenHandAgent` (true hands) as a ceiling; the ideas that paid were then tried with public information only. Matched deals, seat 0 against three `HeuristicAgent`s unless stated; points per game against the plain agent (negative is better), 95% intervals. Code: `experiments/awareness/collector.py`.
+
+| Stage | The idea | Best result |
+| :--- | :--- | :--- |
+| A | Once holding the objective, take discards and keep cards that fit opponents' coming melds | −1.6 ± 10.6 (600 games); collecting for pairs and 3-card runs too: +11.8 ± 11.3 |
+| B | Before the objective, prefer to throw cards that won't fit theirs (an EV tie-break) | −0.4 ± 9.4 (600) |
+| C | Throw the card an opponent is one short of, when we hold another that then goes on their meld | +0.7 ± 7.5 (600) |
+| D | Plan the hand counting cards that fit their coming melds as partly free (weight $w$): less deadwood, fewer turns to shed | −10.4 ± 7.3 at $w$ = 0.25; −9.7 ± 7.2 at 0.1 (1,500 each) |
+| E | Steer away from melds the upstream player is collecting (they won't discard those cards) | +7.2 ± 7.5 at $w$ = 0.25; +13.3 ± 7.5 at 0.5 (1,500) |
+
+* **Only stage D paid, and only at a light weight.** $w$ = 1 cost 52 points a game and 0.75 cost 18: counting such cards as fully free keeps far too much. Planning the objective around them (the second plan) adds 3.1 ± 3.9 of the 10; going down was no later.
+* **Stage E's ceiling is negative.** It changed about 45 decisions a game, so it is a real effect: giving up the seeds that best fit one's own hand costs more than being starved by the upstream player. A version from public information was not built.
+
+**Stage D from public information** (`_public_melds` in `agents.py`): an opponent's coming melds are guessed from the cards they are known to hold, those picked up from the discard pile and not since thrown or laid.
+
+| Agent | Opponents | Games | Points per game |
+| :--- | :--- | :--- | :--- |
+| `HeuristicAgent`, as a discard tie-break | Easy | 16,000 (+ 4,000) | −2.2 ± 2.5 (−3.7 ± 5.0) |
+| `ProbabilisticAgent`, $w$ = 0.25 | Easy | 4,500 | −2.6 ± 4.3 |
+| `ProbabilisticAgent`, $w$ = 0.25 | Hard | 1,500 | −2.7 ± 5.9 |
+
+* **Public information keeps a quarter of the gain at most.** Pickups reveal little: the Hard version changes about 2 decisions a game, the Easy tie-break about 16. The Easy tie-break (keep, of its equal discards, the one that fits) costs nothing and is kept (`layoff_tiebreak`); the Hard version slows each game by about 5% for a gain that wasn't confirmed, and is not.
+* **Not tried:** discards and refused discards as evidence against a meld.
+
 ### Where this leaves the design
 * **The `BayesianAgent` is not built.** Its best case is under 1 point per decision, through a method that didn't survive a play test.
 * **Parked:** play that looks at the game standing (helping a downstream opponent go out to bust the leader); a belief over which melds each opponent is chasing; the late-round $p_{win}$ shortfall; the meld-plan tie-break (two plans level on $p_{win}$ are separated by rounding, and the EV can swing by about 15 points); a rollout agent whose continuation matches its own play.
