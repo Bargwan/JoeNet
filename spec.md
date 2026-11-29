@@ -1,7 +1,7 @@
-# Specification: JoeNet
+# Specification: JoeBot
 
 ## 1. Overview
-JoeNet builds computer players for **Joe**, a multiplayer imperfect-information Rummy variant. The rules are defined in [`rules.md`](rules.md); this document describes the code that implements them.
+JoeBot builds computer players for **Joe**, a multiplayer imperfect-information Rummy variant. The rules are defined in [`rules.md`](rules.md); this document describes the code that implements them.
 
 * **Goal:** an agent that plays Joe better than strong human players. The current baseline is a rule-based `HeuristicAgent`; a `ProbabilisticAgent` chooses moves by expected value; the next step is a `BayesianAgent` that tracks beliefs about hidden cards (Section 7.4).
 * **Long-term target:** a Godot game (iOS, Android and web) where humans and bots play together. The Python code is the reference implementation: the Godot version is expected to reimplement the engine, using `rules.md`, the action types (Section 5) and the test scenarios (Section 9) as its specification.

@@ -21,7 +21,7 @@ wheels = [
 ]
 
 [[package]]
-name = "joenet"
+name = "joebot"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
