@@ -43,6 +43,67 @@ def _run_distance(rank_a, rank_b):
 _ISOLATED = (-9, 0)
 
 
+def _public_melds(view, i, req_sets, req_runs):
+    """The melds opponent `i` seems to be building, from public information only: the
+    cards they are known to hold (picked up from the discard pile, and not since
+    discarded or laid). A known card of a rank suggests a set (if sets are needed);
+    known cards of a suit suggest a run through them (if runs are needed): two within
+    a 4-card window span one, a lone card a run through it. Returns (set ranks, runs),
+    runs as (suit, low, high)."""
+    known = np.clip(view.player_pickup_counts[i].astype(np.int16) - view.player_discard_counts[i]
+                    - view.player_laid_counts[i], 0, None)
+    set_ranks, runs = set(), []
+    if req_sets:
+        set_ranks |= {r for r in range(13) if known[:, r].sum() > 0}
+    if req_runs:
+        for suit in range(4):
+            ranks = sorted({r for r in range(13) if known[suit, r] > 0})
+            used = set()
+            for a in ranks:
+                for b in ranks:
+                    if a < b <= a + 3:
+                        runs.append((suit, a, b))
+                        used |= {a, b}
+            runs += [(suit, r, r) for r in ranks if r not in used]
+    return set_ranks, runs
+
+
+def _place_seq(cards, set_ranks, runs):
+    """The cards of a (4, 14) tensor that would go on the given melds (set ranks, and
+    (suit, low, high) runs in columns 0-13), each run growing as cards are placed, as
+    HeuristicAgent._placeable_in_sequence does for the table."""
+    placed = np.zeros((4, 14), dtype=np.int8)
+    left = {(s, r): c for s, r, c in faces(cards)}
+    ends = [list(run) for run in runs]
+    progress = True
+    while progress:
+        progress = False
+        for (s, r), count in left.items():
+            if count == 0:
+                continue
+            if r in set_ranks:
+                for _ in range(count):
+                    add_card(placed, s, r)
+                left[(s, r)] = 0
+                progress = True
+                continue
+            for run in ends:
+                if run[0] != s or left[(s, r)] == 0:
+                    continue
+                for pos in ((0, 13) if r == 0 else (r,)):
+                    if pos == run[1] - 1:
+                        run[1] = pos
+                    elif pos == run[2] + 1:
+                        run[2] = pos
+                    else:
+                        continue
+                    add_card(placed, s, r)
+                    left[(s, r)] -= 1
+                    progress = True
+                    break
+    return placed
+
+
 class Agent:
     """Base class for agents."""
 
@@ -76,8 +137,13 @@ class HeuristicAgent(Agent):
     """
 
     def __init__(self, random_seed=None, hold_back=0.0, hold_lull=(6, 12), hold_wait=(1, 3),
-                 hold_threat=(2, 3)):
+                 hold_threat=(2, 3), layoff_tiebreak=False):
         """
+        layoff_tiebreak: among the discards it would otherwise pick between (all of
+        one penalty), keep a card that would go on a meld an opponent who isn't down
+        seems to be building, from the cards they picked up (see _public_melds), and
+        throw another: when they go down it can be laid off on theirs. (Measured in
+        experiments/awareness: about 2 points a game better.)
         hold_back: the chance, drawn afresh each round, that the agent sits on a
         complete objective rather than going down, hoping to go down and out in one
         turn and catch the table with full hands (see _holding_back). 0: it never does.
@@ -96,6 +162,7 @@ class HeuristicAgent(Agent):
         self.hold_back = hold_back
         self.hold_lull, self.hold_wait, self.hold_threat = hold_lull, hold_wait, hold_threat
         self._hold = None  # this round's hold-back plan (see _holding_back)
+        self.layoff_tiebreak = layoff_tiebreak
 
     def select_action(self, state_id, view, legal):
         """
@@ -412,7 +479,27 @@ class HeuristicAgent(Agent):
         if not scored:
             return list(hand)
         lowest = min(p for _, p in scored)
-        return [card for card, p in scored if p == lowest]
+        options = [card for card, p in scored if p == lowest]
+        return self._keep_layoffs(view, options) if self.layoff_tiebreak else options
+
+    def _keep_layoffs(self, view, options):
+        """The layoff tie-break (see __init__): `options` without the cards that would
+        go on opponents' coming melds, unless that leaves none."""
+        req_sets, req_runs = view.objective
+        set_ranks, runs = set(), []
+        for i, p in enumerate(view.players):
+            if i != view.player_idx and not p.is_down:
+                ranks, rs = _public_melds(view, i, req_sets, req_runs)
+                set_ranks |= ranks
+                runs += rs
+        if not set_ranks and not runs:
+            return options
+        tensor = np.zeros((4, 14), dtype=np.int8)
+        for c in options:
+            add_card(tensor, int(c.suit), int(c.rank))
+        fits = _place_seq(tensor, set_ranks, runs)
+        rest = [c for c in options if fits[int(c.suit), int(c.rank) % 13] == 0]
+        return rest or options
 
     def _still_needed(self, view, hand=None):
         """

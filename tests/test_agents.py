@@ -782,3 +782,20 @@ class TestLastOneUp(unittest.TestCase):
         self.assertNotIsInstance(choices[0], GoDown)
         self.assertNotIsInstance(choices[1], GoDown)
         self.assertIsInstance(choices[2], GoDown)
+
+
+class TestLayoffTiebreak(unittest.TestCase):
+    """With layoff_tiebreak, of two discards of one penalty the Easy player keeps the
+    one that fits a meld an opponent seems to be building (from their pickups)."""
+
+    def test_it_keeps_a_card_for_an_opponents_set(self):
+        ctx = ctx_with_hand([Card(Suit.SPADES, Rank.SEVEN), Card(Suit.CLUBS, Rank.FOUR)])
+        add_card(ctx.player_pickup_counts[1], int(Suit.HEARTS), int(Rank.SEVEN))
+        view = PlayerView(ctx, 0)
+        options = [Card(Suit.SPADES, Rank.SEVEN), Card(Suit.CLUBS, Rank.FOUR)]
+        agent = HeuristicAgent(random_seed=1, layoff_tiebreak=True)
+        self.assertEqual(agent._keep_layoffs(view, options), [options[1]])
+        # Nothing fits: no change; and once that opponent is down, its melds are on the table
+        self.assertEqual(agent._keep_layoffs(view, [options[1]]), [options[1]])
+        ctx.players[1].is_down = True
+        self.assertEqual(agent._keep_layoffs(PlayerView(ctx, 0), options), options)

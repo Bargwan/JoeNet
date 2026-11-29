@@ -110,6 +110,7 @@ flowchart TD
 ```
 
 * **Every leaf:** among the cards it leaves, discard the highest-penalty card; if several share that penalty, pick one at random.
+* **Layoff tie-break** (`layoff_tiebreak`, default off; on for the Easy bot in the game): before that random pick, keep a card that would go on a meld an opponent who isn't down seems to be building, judged only from the cards they picked up from the discard pile (`_public_melds`: a known card of a rank suggests a set, known cards of a suit a run through them). Once they go down it can be laid off on theirs. It only reorders cards of one penalty, so it never keeps a high card it would otherwise throw. Worth about 2 points a game (−2.2 ± 2.5, 16,000 matched games; see bayesian_agent_theory.md, Section 8). A person does the same: someone picked up a 7, so keep your 7.
 * **Never the card just taken** from the discard pile this turn, unless it is the only card left (going out). The rules allow it, but a person wouldn't do it.
 * **"Set aside"** means the card is discarded only if nothing else is left.
 * **Meld level** (`_meld_level`): how many more cards the card's nearest meld needs. Only melds the card shares with another card in hand count:
@@ -117,7 +118,7 @@ flowchart TD
   * **Run** (if runs are still needed): a 4-card run holding at least two of its cards, this one included (Ace low or high).
 
   A card in no such meld is **isolated**. At the same distance, a run is kept ahead of a set.
-* **Only melds that can still be finished count:** every missing card must have a **live** copy, i.e. one not on the table or in the agent's own hand (`_live_cards`). This is only what a player can see at a glance: like a person, the agent doesn't remember buried discards or what opponents picked up.
+* **Only melds that can still be finished count:** every missing card must have a **live** copy, i.e. one not on the table or in the agent's own hand (`_live_cards`). This is only what a player can see at a glance: like a person, the agent doesn't remember buried discards or what opponents picked up (the layoff tie-break, when on, is the one place it uses their pickups).
 * **Example of "completed meld":** with [3,3,4] and one set held, that set is protected while the rest is built.
 * **Holding the whole objective** (`_objective_discard`): each card is tried out on a look-ahead copy (going down every way, then placing), so a card that would go on its own new meld, like a fourth King beside its King set, is kept, and so is the objective.
 
