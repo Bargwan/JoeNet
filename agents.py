@@ -632,7 +632,7 @@ class ProbabilisticAgent(HeuristicAgent):
 
     def __init__(self, random_seed=None, risk_weight=1.0, objective_first=False,
                  pickup_ratio=1.1, may_i_ratio=1.5, undown_threat=0.065, survival_weight=1.0,
-                 hold_back=0.0, last_up_wait=2, **hold):
+                 hold_back=0.0, last_up_wait=3, **hold):
         """
         p_win (the chance of completing the objective) comes from the availability
         model (availability.py): every route a card can arrive by, how long the

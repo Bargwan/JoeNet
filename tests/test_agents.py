@@ -757,9 +757,10 @@ class TestLastOneUp(unittest.TestCase):
         agent = ProbabilisticAgent(random_seed=1)
         self.assertFalse(agent._last_one_up(self._view(29), 0))
         self.assertFalse(agent._last_one_up(self._view(30), 0))
-        self.assertTrue(agent._last_one_up(self._view(31), 0))
+        self.assertFalse(agent._last_one_up(self._view(31), 0))
+        self.assertTrue(agent._last_one_up(self._view(32), 0))
         # A new round starts the count again; and it only counts once all are down
-        self.assertFalse(agent._last_one_up(self._view(31, round_idx=2), 0))
+        self.assertFalse(agent._last_one_up(self._view(32, round_idx=2), 0))
         self.assertFalse(agent._last_one_up(self._view(90, round_idx=3, others_down=False), 0))
 
     def test_it_goes_down_though_waiting_looks_better(self):
@@ -776,12 +777,13 @@ class TestLastOneUp(unittest.TestCase):
         agent = ProbabilisticAgent(random_seed=1)
         agent._best_discard_ev = lambda *args: 1e9          # waiting always looks better
         choices = []
-        for circuit in (29, 30, 31):
+        for circuit in (29, 30, 31, 32):
             ctx.turns_this_round = circuit * ctx.num_players
             choices.append(agent.select_action('go_down_decision', PlayerView(ctx, 0), legal))
         self.assertNotIsInstance(choices[0], GoDown)
         self.assertNotIsInstance(choices[1], GoDown)
-        self.assertIsInstance(choices[2], GoDown)
+        self.assertNotIsInstance(choices[2], GoDown)
+        self.assertIsInstance(choices[3], GoDown)
 
 
 class TestLayoffTiebreak(unittest.TestCase):
