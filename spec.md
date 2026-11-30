@@ -29,8 +29,12 @@ JoeBot builds computer players for **Joe**, a multiplayer imperfect-information 
 | `engine.py` | The turn flow as a `python-statemachine` state machine (readable reference). |
 | `fast_engine.py` | The same turn flow written by hand for speed. |
 | `agents.py` | `RandomAgent`, `HeuristicAgent`, `ProbabilisticAgent`, planned `BayesianAgent`. |
+| `bot_profiles.py` | The settings and temperaments of the bots people play against (Section 7.5). |
 | `evaluate_arena.py` | Plays full games between agents and reports results for agent 0. |
 | `run_arena.py` | Command-line entry point for the arena. |
+| `compare.py` | Compares a bot with a baseline on the same deals (Section 8). |
+| `bots/` | Bots built outside `agents.py`; `example_bot.py` is the template. |
+| `writing_a_bot.md` | Guide to writing and testing your own bot. |
 | `probabilistic_agent_theory.md` | The maths behind `ProbabilisticAgent`. |
 | `heuristic_agent_theory.md` | The rules behind `HeuristicAgent`. |
 | `bayesian_agent_theory.md` | The planned `BayesianAgent` design. |
@@ -200,6 +204,13 @@ Not implemented yet; see [`bayesian_agent_theory.md`](bayesian_agent_theory.md) 
 * **Updates:** opponents' pickups and discards update their layers through per-objective likelihood matrices (52 × 52), followed by rebalancing. The matrices are to be tuned by optimisation.
 * **Decisions:** score the 208 possible sets and 44 possible runs by how likely the agent is to complete them, and use that for pickups, discards, May-Is, going down and placing Key Cards (including deciding when to unlock or deny opponents).
 
+### 7.5 Bot Profiles (`bot_profiles.py`)
+How the bots play against people, used by the web game and by `compare.py`: `make_bot(cls, temperament, random_seed)` makes a `HeuristicAgent` (Easy) or `ProbabilisticAgent` (Hard), or a class built on either, with `bot_settings(cls, temperament)`.
+* **Temperaments** `hasty`, `steady` and `patient` set `hold_back` and how long a hold lasts (a patient Hard bot holds back half as often after [3,3]).
+* **Level settings:** the Easy bot plays with `layoff_tiebreak`.
+
+The agent classes' own defaults are the "plain" bots (no holding back, no tie-break), which the arena and the experiments use. The web game chooses each bot's temperament.
+
 ---
 
 ## 8. Evaluation Arena (`evaluate_arena.py`, `run_arena.py`)
@@ -220,6 +231,12 @@ Agent 0 (the challenger) plays against `HeuristicAgent`s over full 7-round games
 
 `TournamentConfig(seed=...)` makes a run repeatable, and `TournamentConfig(log_round_caps=True)` writes the final hands of capped rounds to `round_cap_tracker.log`. `tune_probabilistic.py` sweeps ProbabilisticAgent settings on matched (identically seeded) deals and reports each setting's game-by-game difference from the default and from a `HeuristicAgent`.
 
+### 8.1 Comparing Bots (`compare.py`)
+```
+uv run python compare.py FILE.py:ClassName [--baseline NAME] [--vs easy|hard] [--games 100] [--seed 1] [--players 4] [--plain] [--workers N]
+```
+Each seed is played twice, with the bot and with the baseline in seat 0 against the same `--vs` opponents, using fresh agents with fixed random seeds. Agents are made as in the web game (Section 7.5), each seat's temperament drawn from the deal's seed and shared by the bot and the baseline; `--plain` uses the classes' defaults instead. A bot built on either agent must then accept the settings in its constructor. Bots are named `easy` (`HeuristicAgent`), `hard` (`ProbabilisticAgent`) or `FILE.py:ClassName`; the default baseline is `hard` for a subclass of `ProbabilisticAgent`, otherwise `easy`. It reports points, margin over the opponents' average and win rate, with the paired differences and their 95% intervals; the verdict is on margin. A game stops with `BotError` (naming the deal and decision) if an agent raises, returns an illegal action or changes its hand. See [`writing_a_bot.md`](writing_a_bot.md).
+
 ---
 
 ## 9. Testing and Development Practice
@@ -228,5 +245,5 @@ Agent 0 (the challenger) plays against `HeuristicAgent`s over full 7-round games
 * **Test-driven changes:** write or update the test that describes the intended behaviour before changing the code.
 * **Engine parity:** the two engines must play identical games (`tests/test_engine_parity.py`, `tests/test_engine_driver.py`).
 * **Behaviour-preserving refactors:** when a change should not alter play, compare fixed-seed full games before and after; they must be identical.
-* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_belief_state.py` (belief tensor conservation), `test_availability.py` (availability model), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
+* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_belief_state.py` (belief tensor conservation), `test_availability.py` (availability model), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), `test_compare.py` (bot comparison), `test_bot_profiles.py` (bot settings), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
 * **Portability:** keep the engine deterministic for a given random seed, and express new decisions as action types, so the Godot implementation can follow the same specification and reuse the test scenarios.
