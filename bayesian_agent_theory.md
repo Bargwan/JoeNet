@@ -1,6 +1,6 @@
-# BayesianAgent: Design (planned)
+# BayesianAgent: Design (not built)
 
-The `BayesianAgent` will extend the `ProbabilisticAgent` by replacing its assumption that **every unseen card is equally likely to be anywhere** with a belief about **where each card is**, updated from what opponents do. It is not implemented; `agents.py` holds a stub whose docstring summarises this design.
+The `BayesianAgent` was designed to extend the `ProbabilisticAgent` by replacing its assumption that **every unseen card is equally likely to be anywhere** with a belief about **where each card is**, updated from what opponents do. It is not implemented; `agents.py` holds a stub whose docstring summarises this design. The design sections below are written as it was to be built.
 
 **Outcome (November 2026): not built.** The experiments in Section 8 found that awareness of opponents' hands is worth little that an agent can use in play, so work stopped at the decision point in Section 5 and the `ProbabilisticAgent` remains the playing agent.
 
@@ -229,7 +229,7 @@ $$p_{win} = \sum_k P(k)\; P_k(\text{enough sets})\; P_k(\text{enough runs})$$
 * the plan that decides which cards are deadwood is greedy (an exhaustive joint-chance plan didn't play better; see the ProbabilisticAgent doc, Section 6).
 
 ### Rules for the experiments
-* **The truth view is for experiments only.** It needs a privileged view of the game that no agent in a real game (the planned Godot game) may use.
+* **The truth view is for experiments only.** It needs a privileged view of the game that no agent in a real game (such as the Godot game) may use.
 * **The stock's order stays unknown.** An agent that also knew it would set an absolute ceiling, but no inference could reach it, so it says little about what the `BayesianAgent` could achieve.
 * **Tune each version's settings before comparing.** Settings such as the threat and survival weights absorb a model's errors, and better information may change which values play best.
 * **Calibration is a check on each belief.** With the availability model, a better belief should give better-calibrated and better-ranked predictions (Brier and AUC), as well as better play.

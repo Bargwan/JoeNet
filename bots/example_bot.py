@@ -8,7 +8,7 @@ this one never does either.
     uv run python compare.py bots/example_bot.py:ExampleBot --games 1500
 
 Copy this file, rename the class and change the decision you have a theory about.
-See writing_a_bot.md.
+See README.md.
 """
 from actions import GoDown
 from agents import HeuristicAgent

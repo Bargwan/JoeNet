@@ -9,7 +9,7 @@ ceiling for what awareness of the rest of the game can be worth with this decisi
 method. Step 3a (behaviour=False): where the cards are, with the same uniform behaviour
 as the counting belief. Step 3b (behaviour=True): opponents who aren't down let
 cards go and take them according to the behaviour model (behaviour.py) applied to
-their true hands, as the BayesianAgent will apply it to its inferred ones.
+their true hands, as the BayesianAgent (not built) would have applied it to inferred ones.
 
 Look-ahead views (PlayerView.lookahead) reshuffle the hidden cards, so the truth is
 read from the real game, kept at each decision; everything public (the table, the

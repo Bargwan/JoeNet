@@ -1,7 +1,7 @@
 [project]
 name = "joebot"
 version = "0.1.0"
-description = "AI agents for the multiplayer imperfect-information Rummy variant 'Joe', building towards a BayesianAgent that tracks beliefs about hidden cards."
+description = "AI agents for the multiplayer imperfect-information Rummy variant 'Joe', from rule-based to expected-value play, with a guide to testing your own."
 requires-python = ">=3.13"
 dependencies = [
     "numpy>=2.4.2",

@@ -3,8 +3,8 @@
 ## 1. Overview
 JoeBot builds computer players for **Joe**, a multiplayer imperfect-information Rummy variant. The rules are defined in [`rules.md`](rules.md); this document describes the code that implements them.
 
-* **Goal:** an agent that plays Joe better than strong human players. The current baseline is a rule-based `HeuristicAgent`; a `ProbabilisticAgent` chooses moves by expected value; the next step is a `BayesianAgent` that tracks beliefs about hidden cards (Section 7.4).
-* **Long-term target:** a Godot game (iOS, Android and web) where humans and bots play together. The Python code is the reference implementation: the Godot version is expected to reimplement the engine, using `rules.md`, the action types (Section 5) and the test scenarios (Section 9) as its specification.
+* **Goal:** an agent that plays Joe better than strong human players. The baseline is a rule-based `HeuristicAgent`; the strongest agent is the `ProbabilisticAgent`, which chooses moves by expected value. A `BayesianAgent` that tracks beliefs about hidden cards was designed but not built (Section 7.4). New ideas can be tried as separate bots (Section 8.1).
+* **The game:** a Godot game (iOS, Android and web) where humans and bots play together, kept in the separate JoeGame repository. The Godot code is a client: a Python server there runs this repository's engine and agents.
 * **Requirements:** Python 3.13+, `numpy`, `python-statemachine`, `tqdm`. Tests use `pytest`.
 
 ---
@@ -13,6 +13,7 @@ JoeBot builds computer players for **Joe**, a multiplayer imperfect-information 
 
 | File | Purpose |
 | :--- | :--- |
+| `README.md` | Introduction to the project, and the guide to writing and testing your own bot. |
 | `rules.md` | The rules of Joe. The authority on game behaviour. |
 | `cards.py` | `Suit`, `Rank`, `Card` and the 104-card double deck. |
 | `config.py` | `JoeConfig`: penalty points, round objectives, May-I limit, round cap. |
@@ -21,23 +22,27 @@ JoeBot builds computer players for **Joe**, a multiplayer imperfect-information 
 | `melds.py` | Meld search: every way a hand can meet an objective (cached). |
 | `game_context.py` | `GameContext`: the full game state and every rule that changes it. |
 | `player_view.py` | `PlayerView`: what one player may know; what agents receive (Section 7). |
-| `belief_state.py` | `BeliefState`: the counting-only belief tensor (where one player believes every card is), used by `ProbabilisticAgent` and the planned `BayesianAgent`. |
+| `belief_state.py` | `BeliefState`: the counting-only belief tensor (where one player believes every card is), used by `ProbabilisticAgent`. |
 | `availability.py` | The availability model: the chance of completing the objective from where each needed card is (used by `ProbabilisticAgent`). |
 | `measure_availability.py` | Measures the availability model's parameters from games, into `availability_params.json`. |
+| `behaviour.py` | The behaviour model: how likely a player holding certain cards is to discard or take each one. Built for the `BayesianAgent`; only the experiments use it. |
+| `fit_behaviour.py` | Fits the behaviour model to the `HeuristicAgent`'s play, into `behaviour_params.json`. |
+| `open_hand.py` | Experiment only: the `OpenHandAgent`, a `ProbabilisticAgent` that reads the hidden cards, to measure what knowing them is worth. |
 | `actions.py` | The action types a player can take (Section 5). |
 | `engine_driver.py` | `EngineDriver`: plays a game with action objects on either engine. |
 | `engine.py` | The turn flow as a `python-statemachine` state machine (readable reference). |
 | `fast_engine.py` | The same turn flow written by hand for speed. |
-| `agents.py` | `RandomAgent`, `HeuristicAgent`, `ProbabilisticAgent`, planned `BayesianAgent`. |
+| `agents.py` | `RandomAgent`, `HeuristicAgent`, `ProbabilisticAgent`, and a `BayesianAgent` stub. |
 | `bot_profiles.py` | The settings and temperaments of the bots people play against (Section 7.5). |
 | `evaluate_arena.py` | Plays full games between agents and reports results for agent 0. |
 | `run_arena.py` | Command-line entry point for the arena. |
+| `tune_probabilistic.py` | Sweeps `ProbabilisticAgent` settings on matched deals (Section 8). |
 | `compare.py` | Compares a bot with a baseline on the same deals (Section 8). |
 | `bots/` | Bots built outside `agents.py`; `example_bot.py` is the template. |
-| `writing_a_bot.md` | Guide to writing and testing your own bot. |
 | `probabilistic_agent_theory.md` | The maths behind `ProbabilisticAgent`. |
 | `heuristic_agent_theory.md` | The rules behind `HeuristicAgent`. |
-| `bayesian_agent_theory.md` | The planned `BayesianAgent` design. |
+| `bayesian_agent_theory.md` | The `BayesianAgent` design, and the experiments after which it was not built. |
+| `experiments/awareness/` | Scratch scripts behind those experiments (see its `README.md`). |
 | `tests/` | The test suite (Section 9). |
 
 ---
@@ -67,6 +72,7 @@ Many fields are `4 x 14` count arrays: rows are suits, columns are positions `0 
 | `player_thrown_back_counts` | Per player, how many times each card was thrown back: discarded on the turn it was drawn from the stock (also counted as a discard). Public; capped at 10. `top_discard_thrown_back` says whether the top discard was. |
 | `active_player_idx`, `dealer_idx`, `current_round_idx` | Whose turn it is, who dealt, and the round (0-6). |
 | `turns_this_round` | Turns started this round. `current_circuit` is this divided by the number of players. |
+| `stock_card_this_turn` | The card the active player drew from the stock this turn, if any (to tell a throw-back). |
 | `may_i_target_idx`, `stock_draw_pending` | The May-I offer in progress, and whether the active player still has to draw from the stock. |
 | `last_round_result`, `last_round_hands`, `last_round_down`, `last_round_circuits` | How the last round ended (`'out'`, `'stalemate'` or `'cap'`) and its final hands, kept because the next deal happens immediately. |
 
@@ -97,7 +103,7 @@ Melds are minimum size; longer melds are built by placing Key Cards afterwards.
 * `placement_destinations(suit, rank)` lists where a card can go: `Destination.ON_SET`, `RUN_LOW_END`, `RUN_HIGH_END`. Choosing between two sets of the same rank, or between two runs sharing the same end, never changes what can be placed later, so these three cover every choice that matters.
 * `is_key_card(suit, rank)`: whether a card fits anywhere.
 * `execute_table_play` places a card at the chosen destination.
-* `auto_place_cards` goes down (first valid melds) and places every Key Card, preferring runs. It is used by agents' look-ahead.
+* `auto_place_cards` goes down (first valid melds) and places every Key Card, preferring runs; only the tests use it. Agents' look-ahead calls `go_down` with the melds it is trying, then `_place_key_cards`.
 
 ### 4.3 Turn Mechanics
 * **Deal:** 11 cards each and the opening upcard, from the top of the stock. The first dealer of a game is random (`choose_first_dealer`); the deal then passes clockwise. A `GameContext(seed=...)` fixes the first dealer and each round's deal, for repeatable and matched games.
@@ -193,13 +199,14 @@ Rule-based play meant to resemble a basic human player:
 * **May-I:** call if the discard completes another meld towards the objective; from Round 4 on, also if it is useful and the hand has 11 cards or fewer.
 * **Go down:** when it leaves 5 or fewer unplaceable cards, otherwise with a probability that rises with time and with opponents' threat. The melds chosen are those leaving the lowest penalty in hand after placing Key Cards (ties at random).
 * **Table play:** place every Key Card, preferring runs (chosen at random) to sets.
-* **Discard:** a decision tree: keep cards in completed melds, then Key Cards (once the objective is held); while building, discard duplicates first (when only runs are needed), then the card furthest from a meld that can still be finished (judged only from the table and its own hand; a run is kept ahead of a set at the same distance); among those, the highest-penalty card, at random if several tie. It never takes a discard the tree wouldn't keep, and never discards the card it just took.
+* **Discard:** holding the objective but not down, throw the card that leaves the fewest cards after going down. Otherwise a decision tree: keep cards in completed melds, and Key Cards once down; while building, discard duplicates first (when only runs are needed), then the card furthest from a meld that can still be finished (judged only from the table and its own hand; a run is kept ahead of a set at the same distance); among those, the highest-penalty card, at random if several tie. It never takes a discard the tree wouldn't keep, and never discards the card it just took.
+* **Options (off by default):** `hold_back` sits on a complete objective for a while, hoping to go down and out in one turn; `layoff_tiebreak` keeps, of equal discards, one that may go on a meld an opponent is building.
 
 ### 7.3 `ProbabilisticAgent`
-Chooses pickups, May-Is, going down and discards by expected value in penalty points. It uses the availability model (`availability.py`) for the chance of completing the objective: every route a card can arrive by, how long the round is likely to last, and every meld the cards could make. It also uses the chance of going out (completing the objective, then shedding deadwood), and each opponent's chance of going out first. Table play is inherited from `HeuristicAgent`. An `objective_first` mode chases the objective before weighing points. See [`probabilistic_agent_theory.md`](probabilistic_agent_theory.md) for the formulas and settings.
+Chooses pickups, May-Is, going down and discards by expected value in penalty points. It uses the availability model (`availability.py`) for the chance of completing the objective: every route a card can arrive by, how long the round is likely to last, and every meld the cards could make. It also uses the chance of going out (completing the objective, then shedding deadwood), and each opponent's chance of going out first. Table play is inherited from `HeuristicAgent`. Once every opponent is down, it waits at most `last_up_wait` (3) more circuits before going down. It shares the `HeuristicAgent`'s `hold_back` option. An `objective_first` mode chases the objective before weighing points. See [`probabilistic_agent_theory.md`](probabilistic_agent_theory.md) for the formulas and settings.
 
-### 7.4 `BayesianAgent` (planned)
-Not implemented yet; see [`bayesian_agent_theory.md`](bayesian_agent_theory.md) for the full design and open questions. In outline:
+### 7.4 `BayesianAgent` (designed, not built)
+Work stopped in November 2026: experiments found that awareness of opponents' hands is worth little that an agent can use in play, so the `ProbabilisticAgent` remains the playing agent. See [`bayesian_agent_theory.md`](bayesian_agent_theory.md) for the full design and the results (its Section 8). `agents.py` holds a stub. The design, in outline:
 * **Belief tensor** (counting-only version built: `belief_state.py`): suits × ranks × (players + stock + discard pile + table). Each cell is the expected number of copies of a card in that place; each card's copies sum to 2 and each player's layer sums to their hand size.
 * **Updates:** opponents' pickups and discards update their layers through per-objective likelihood matrices (52 × 52), followed by rebalancing. The matrices are to be tuned by optimisation.
 * **Decisions:** score the 208 possible sets and 44 possible runs by how likely the agent is to complete them, and use that for pickups, discards, May-Is, going down and placing Key Cards (including deciding when to unlock or deny opponents).
@@ -235,15 +242,15 @@ Agent 0 (the challenger) plays against `HeuristicAgent`s over full 7-round games
 ```
 uv run python compare.py FILE.py:ClassName [--baseline NAME] [--vs easy|hard] [--games 100] [--seed 1] [--players 4] [--plain] [--workers N]
 ```
-Each seed is played twice, with the bot and with the baseline in seat 0 against the same `--vs` opponents, using fresh agents with fixed random seeds. Agents are made as in the web game (Section 7.5), each seat's temperament drawn from the deal's seed and shared by the bot and the baseline; `--plain` uses the classes' defaults instead. A bot built on either agent must then accept the settings in its constructor. Bots are named `easy` (`HeuristicAgent`), `hard` (`ProbabilisticAgent`) or `FILE.py:ClassName`; the default baseline is `hard` for a subclass of `ProbabilisticAgent`, otherwise `easy`. It reports points, margin over the opponents' average and win rate, with the paired differences and their 95% intervals; the verdict is on margin. A game stops with `BotError` (naming the deal and decision) if an agent raises, returns an illegal action or changes its hand. See [`writing_a_bot.md`](writing_a_bot.md).
+Each seed is played twice, with the bot and with the baseline in seat 0 against the same `--vs` opponents, using fresh agents with fixed random seeds. By default agents are made as in the web game (Section 7.5), each seat's temperament drawn from the deal's seed and shared by the bot and the baseline, so a bot built on either agent must accept those settings in its constructor. `--plain` uses the classes' defaults instead. Bots are named `easy` (`HeuristicAgent`), `hard` (`ProbabilisticAgent`) or `FILE.py:ClassName`; the default baseline is `hard` for a subclass of `ProbabilisticAgent`, otherwise `easy`. It reports points, margin over the opponents' average and win rate, with the paired differences and their 95% intervals; the verdict is on margin. A game stops with `BotError` (naming the deal and decision) if an agent raises, returns an illegal action or changes its hand. See the guide in [`README.md`](README.md).
 
 ---
 
 ## 9. Testing and Development Practice
-* Run the suite with `uv run --group dev pytest`, and lint with `uv run --group dev ruff check .`.
+* Run the suite with `uv run --group dev pytest`, and lint with `uv run --group dev ruff check .`. The lint does not yet pass: most reports are in the scratch code under `experiments/`, with some in `tests/` and the top-level modules.
 * **Rules first:** `tests/test_rules_compliance.py` states each rule from `rules.md` and checks both engines obey it, using public behaviour (legal actions, `apply`, card movement) wherever possible. A rule deviation found before it can be fixed gets a test marked `pytest.mark.xfail(strict=True)`; the fix must remove the marker.
 * **Test-driven changes:** write or update the test that describes the intended behaviour before changing the code.
 * **Engine parity:** the two engines must play identical games (`tests/test_engine_parity.py`, `tests/test_engine_driver.py`).
 * **Behaviour-preserving refactors:** when a change should not alter play, compare fixed-seed full games before and after; they must be identical.
-* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_belief_state.py` (belief tensor conservation), `test_availability.py` (availability model), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), `test_compare.py` (bot comparison), `test_bot_profiles.py` (bot settings), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
-* **Portability:** keep the engine deterministic for a given random seed, and express new decisions as action types, so the Godot implementation can follow the same specification and reuse the test scenarios.
+* **Other test files:** `test_actions.py` (action types, legal actions), `test_game_context.py` (state, melds, seeding), `test_joe_engine.py` (individual transitions), `test_player_view.py` (the information boundary), `test_belief_state.py` (belief tensor conservation), `test_availability.py` (availability model), `test_behaviour.py` (behaviour model), `test_open_hand.py` (the experiment's truth belief), `test_agents.py` (agent decisions and maths), `test_evaluate_arena.py` (arena metrics), `test_compare.py` (bot comparison), `test_bot_profiles.py` (bot settings), plus `test_cards.py`, `test_player.py`, `test_config.py`. Shared helpers (`ctx_with_hand`, `put_set`, `put_run`, `check_meld_records`, `verify_mass_integrity`) live in `tests/test_utils.py`.
+* **The game depends on this code:** keep the engine deterministic for a given random seed (matched games and game replays rely on it), and express new decisions as action types, which the game server sends to its client. Check JoeGame's tests after changing `GameContext`, the actions, `PlayerView` or `bot_profiles.py`.

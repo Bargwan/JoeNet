@@ -5,7 +5,7 @@ Agents that play Joe. At each decision an agent is given the legal actions
 - RandomAgent:        picks any legal action.
 - HeuristicAgent:     the rule-based baseline.
 - ProbabilisticAgent: chooses by expected value, using draw probabilities.
-- BayesianAgent:      planned; not implemented yet.
+- BayesianAgent:      designed but not built.
 """
 import random
 
@@ -1497,7 +1497,9 @@ class ProbabilisticAgent(HeuristicAgent):
 
 class BayesianAgent(ProbabilisticAgent):
     """
-    Planned; not implemented yet. Intended design (see bayesian_agent_theory.md):
+    Designed but not built: experiments found that awareness of opponents' hands is
+    worth little that an agent can use in play (bayesian_agent_theory.md, Section 8).
+    The design:
 
     Belief tensor
         4 suits x 13 ranks x (N players + 3) layers: one per player, plus the

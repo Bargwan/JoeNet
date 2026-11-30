@@ -1,6 +1,6 @@
 """
 Is a bot stronger than another? Plays each on the same deals, against the same
-opponents, and reports the difference with a 95% interval (see writing_a_bot.md).
+opponents, and reports the difference with a 95% interval (see README.md).
 
     uv run python compare.py bots/example_bot.py:ExampleBot --games 1500 --vs easy
 

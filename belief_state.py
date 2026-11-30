@@ -1,5 +1,5 @@
 """
-Where one player believes every card is: the belief tensor behind the planned
+Where one player believes every card is: the belief tensor designed for the
 BayesianAgent (bayesian_agent_theory.md), in its counting-only form.
 
 The tensor has one layer per place (each player's hand, then the stock, the
@@ -11,8 +11,8 @@ Counting only: a card is placed exactly when the player has seen where it is
 (their own hand, the table, the discard pile, and cards an opponent picked up and
 has not discarded or laid since). Every other copy is spread over the places that
 hold unseen cards (opponents' unknown cards and the stock) in proportion to how
-many unseen cards each holds. Nothing is inferred from opponents' choices yet;
-that is the Bayesian step.
+many unseen cards each holds. Nothing is inferred from opponents' choices:
+that was the Bayesian step, which was not built.
 
 Built from a PlayerView, so it uses public information and the player's own hand
 only. It is recomputed from the view at each decision rather than updated move by

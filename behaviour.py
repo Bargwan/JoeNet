@@ -1,9 +1,10 @@
 """
 The behaviour model (bayesian_agent_theory.md, Section 2, "One behaviour model,
 two directions"): how likely a player holding certain cards is to discard or take
-each card. The BayesianAgent uses it backwards (updating its belief from what
-opponents do) and forwards (predicting what they will let go or take, for the
-availability model); the OpenHandAgent uses it forwards on the true hands.
+each card. The BayesianAgent (designed but not built) was to use it backwards
+(updating its belief from what opponents do) and forwards (predicting what they
+will let go or take, for the availability model); the OpenHandAgent uses it
+forwards on the true hands.
 
 Everything is built from link counts: for each card c, how many cards in a hand
 are related to it,
