@@ -495,7 +495,7 @@ class GameContext:
         card_to_discard = player.hand_list[card_index]
 
         # 1. Remove from player's hand
-        player.remove_card(int(card_to_discard.suit), int(card_to_discard.rank))
+        player.remove_card(int(card_to_discard.suit), int(card_to_discard.rank), card_to_discard)
 
         # 2. Bury the current top card, unless it was already buried (exposed by a take)
         if self.discard_pile and self.top_discard_available:
@@ -512,12 +512,13 @@ class GameContext:
             int(card_to_discard.suit),
             int(card_to_discard.rank)
         )
-        # Thrown back: the card just drawn from the stock (a copy of the same card
-        # in hand leaves the hand the same, so it counts as the same card)
+        # Thrown back: the very card just drawn from the stock. Discarding the other
+        # copy of it, kept in the hand, is not: the table sees a card leave the hand.
+        # (A discard by face chooses the drawn copy: see EngineDriver._hand_index.)
         drawn = self.stock_card_this_turn
         self.top_discard_thrown_back = (
             drawn is not None and player_idx == self.active_player_idx
-            and (drawn.suit, drawn.rank) == (card_to_discard.suit, card_to_discard.rank))
+            and drawn.id == card_to_discard.id)
         if self.top_discard_thrown_back:
             self._record_action(self.player_thrown_back_counts, player_idx,
                                 int(card_to_discard.suit), int(card_to_discard.rank))
@@ -532,7 +533,7 @@ class GameContext:
         if destination not in self.placement_destinations(suit, rank):
             raise ValueError(f"{card} cannot be placed at destination {destination}.")
 
-        self._place_on_table(player_idx, player.remove_card(suit, rank), destination)
+        self._place_on_table(player_idx, player.remove_card(suit, rank, card), destination)
 
     def start_may_i_checks(self):
         """Starts the May-I offer with the player immediately clockwise of the active player."""

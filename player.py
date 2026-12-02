@@ -49,14 +49,17 @@ class Player:
         if card.rank == Rank.ACE:
             self.private_hand[suit_idx, 13] += 1
 
-    def remove_card(self, suit, rank):
+    def remove_card(self, suit, rank, copy=None):
         """
-        Removes one card of this suit and rank from the hand (any copy) and
-        returns it. Used for every card leaving the hand: discards, going down
-        and placing Key Cards.
+        Removes one card of this suit and rank from the hand and returns it: the
+        card `copy` if given (a Card in the hand), else any copy. Used for every
+        card leaving the hand: discards, going down and placing Key Cards.
         """
-        card_to_discard = next((c for c in self.hand_list
-                                if c.suit == suit and c.rank == rank), None)
+        if copy is not None and copy in self.hand_list:
+            card_to_discard = copy
+        else:
+            card_to_discard = next((c for c in self.hand_list
+                                    if c.suit == suit and c.rank == rank), None)
 
         if card_to_discard is None:
             raise ValueError(

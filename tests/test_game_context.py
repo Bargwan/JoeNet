@@ -142,6 +142,18 @@ class TestThrownBack(unittest.TestCase):
         self.assertFalse(self.ctx.top_discard_thrown_back)
         self.assertEqual(self.ctx.player_thrown_back_counts.sum(), 0)
 
+    def test_discarding_the_other_copy_of_the_drawn_card_is_not_thrown_back(self):
+        drawn = self.ctx.deck[-1]
+        twin = Card(drawn.suit, drawn.rank, 1 - drawn.deck_index)
+        self.p0.receive_cards([twin])           # the same card, already in the hand
+        self.ctx.execute_pickup_stock()
+        self.ctx.execute_discard(0, self._index_of(twin))
+
+        self.assertFalse(self.ctx.top_discard_thrown_back)
+        self.assertEqual(self.ctx.player_thrown_back_counts.sum(), 0)
+        self.assertIn(drawn, self.p0.hand_list, "The drawn copy stays in the hand")
+        self.assertNotIn(twin, self.p0.hand_list)
+
     def test_taking_the_discard_is_never_thrown_back(self):
         top = self.ctx.discard_pile[-1]
         self.ctx.execute_pickup_discard()

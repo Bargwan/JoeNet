@@ -56,7 +56,7 @@ class EngineDriver:
             else:
                 return
 
-    def apply(self, action):
+    def apply(self, action, card_id=None):
         """
         Plays an action for the player whose decision it is, then advances to the
         next decision. Raises ValueError, changing nothing, if the action isn't legal.
@@ -79,12 +79,25 @@ class EngineDriver:
         elif isinstance(action, EndTablePlay):
             self.end_table_play()
         elif isinstance(action, Discard):
-            self.perform_discard(self._hand_index(player_idx, action))
+            self.perform_discard(self._hand_index(player_idx, action, card_id))
         self.advance()
 
-    def _hand_index(self, player_idx, action):
-        """Index in the player's hand of a card with the action's suit and rank."""
-        for i, card in enumerate(self.ctx.players[player_idx].hand_list):
+    def _hand_index(self, player_idx, action, card_id=None):
+        """Index in the player's hand of a card with the action's suit and rank: the
+        card `card_id` if given (a discard: which of two copies), else the card just
+        drawn from the stock if it is one (so a discard of that face throws it back),
+        else any."""
+        hand = self.ctx.players[player_idx].hand_list
+        drawn = self.ctx.stock_card_this_turn
+        for wanted in (card_id, drawn.id if drawn is not None else None):
+            if wanted is None:
+                continue
+            for i, card in enumerate(hand):
+                if card.id == wanted and int(card.suit) == action.suit and int(card.rank) == action.rank:
+                    return i
+            if wanted == card_id:
+                raise ValueError(f"Player {player_idx} does not hold card {card_id} for {action}.")
+        for i, card in enumerate(hand):
             if int(card.suit) == action.suit and int(card.rank) == action.rank:
                 return i
         raise ValueError(f"Player {player_idx} does not hold the card for {action}.")
